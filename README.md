@@ -41,12 +41,6 @@ The browser UI lets you edit or import a scene, initialize it, step or start the
 ctest --test-dir build --output-on-failure
 ```
 
-`SimulationTests.StopsRobotWhenStepPassesThroughObstacle` is an intentionally failing TDD test: the current collision check misses an obstacle crossed between two step endpoints. Until that behavior is fixed, run the remaining C++ tests with:
-
-```bash
-ctest --test-dir build -E StopsRobotWhenStepPassesThroughObstacle --output-on-failure
-```
-
 **Python API:** You need Python 3.10 or newer, [uv](https://docs.astral.sh/uv/), a built `robot_simulator_server`, and a free `127.0.0.1:8080` port. Run from the repository root:
 
 ```bash
@@ -72,12 +66,20 @@ npm run test:e2e
 - `Pose{x, y, theta}` gives an object's **center** and heading. Angles and angular velocities use radians.
 - `Rectangle{width, length}` has its **length along local X** and width along local Y. The environment is centered at `(0, 0)`, spanning `[-length/2, length/2]` on X and `[-width/2, width/2]` on Y.
 - Use consistent length and time units throughout a scene. `Velocity` contains linear speed in length/time and angular speed in radians/time.
-- `Simulation::update()` predicts the next pose, checks its corners against the world boundary and obstacles, then either accepts the step or stops the robot at its previous pose. Touching an obstacle counts as a collision; touching the world boundary is allowed. Accepted poses are recorded in the robot's trajectory.
+- `Simulation::update()` checks poses along the robot's motion, including the next pose, against the world boundary and obstacles. It then either accepts the step or stops the robot at its previous pose. Touching an obstacle counts as a collision; touching the world boundary is allowed. Accepted poses are recorded in the robot's trajectory.
 - `Simulation::runSteps(n)` stops after `n` accepted updates or the first rejected update. `SimulationUpdate` reports whether a step was accepted, its stop reason, and one result per attached sensor.
 - Distance sensors cast a positive, odd number of rays, including a central ray. They report the nearest obstacle or world boundary and distinguish in-range detections from out-of-range echoes. Sensor readings are deterministic and contain no simulated noise.
 - `Environment::addObstacle()` assigns each stored obstacle an ID equal to its insertion index. `Obstacle::getObstacleId()` returns an optional ID; newly constructed obstacles have no ID. IDs are local to each environment.
 
-The collision check currently tests the **end pose only**. A large step can pass through an obstacle and still be accepted; the failing C++ test above demonstrates this. The simulator does not calculate the time or point of contact. The obstacle avoidance controller reacts to sensor readings but does not plan a route.
+### Obstacle grid
+
+`Environment` stores obstacle IDs in a square grid for robot collision checks. Construct it with `Environment(size, grid_size)`, where `grid_size` is the side length of a cell in the scene's length units; the default is `1`. It must be positive, and the environment's width and length must each be divisible by it.
+
+Add all obstacles before constructing `Simulation`. The simulation constructor sorts all stored obstacles into grid cells once. An obstacle is listed in every cell covered by the axis-aligned bounding box of its four corners, including cells it only touches at a boundary. Obstacles completely outside the environment are not indexed; those crossing its boundary are indexed in the cells they touch.
+
+For each robot collision check, the environment gathers obstacle IDs from cells covered by the robot and runs the existing SAT collision test on those candidates. The grid can reduce the number of SAT checks; it does not change what counts as a collision. Distance sensors still check obstacles independently of the grid. If an obstacle is added after grid construction, collision checks use the full obstacle list until a new simulation builds the grid again.
+
+The number of collision checks grows with the robot's linear and angular speed and the step duration. These are discrete checks: very brief contact between sampled poses can still be missed. The simulator does not calculate the time or point of contact. The obstacle avoidance controller reacts to sensor readings but does not plan a route.
 
 Minimal library usage:
 

@@ -1,9 +1,13 @@
 #pragma once
 #include <robot_simulation/types.hpp>
+#include <optional>
 
 namespace robot_simulation{
     class Obstacle{
         private:
+        friend class Environment;
+
+        std::optional<ObstacleId> id_;
         
         Pose pose_;
         
@@ -16,6 +20,8 @@ namespace robot_simulation{
         Pose get_obstacle_pose() const {return pose_;}
 
         Rectangle get_obstacle_size() const {return size_;}
+
+        std::optional<ObstacleId> getObstacleId() const {return id_;}
 
         RectangleCorners getObstacleCorners() const;
     };

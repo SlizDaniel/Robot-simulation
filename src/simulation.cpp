@@ -1,5 +1,6 @@
 #include <robot_simulation/simulation.hpp>
 #include <robot_simulation/geometry.hpp>
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -16,6 +17,7 @@ namespace robot_simulation{
             if (sensor_ray_count_ <= 0 || sensor_ray_count_ % 2 == 0){
                 throw std::invalid_argument("Sensor ray count must be positive odd number");
             }
+            environment_.putObstaclesIntoContainers();
         }
 
     std::vector<RaycastResult> Simulation::calculateRaycastResults() const {
@@ -28,15 +30,30 @@ namespace robot_simulation{
     }
 
     SimulationUpdate Simulation::update(){
-        Pose next_pose = robot_.robotNextPose(step_time_);
-        const RectangleCorners predicted_corners = calculateRectangleCorners(next_pose, robot_.getSize());
-        if (!(environment_.isRobotInside(predicted_corners))){
-            robot_.stop();
-            return(SimulationUpdate{StopReason::OutOfEnvironment, false, calculateRaycastResults()});
-        }
-        if (environment_.collides(predicted_corners, next_pose)){
-            robot_.stop();
-            return(SimulationUpdate{StopReason::ObstacleCollision, false, calculateRaycastResults()});
+        const Rectangle size = robot_.getSize();
+        const Velocity velocity = robot_.getVelocity();
+        const double radius = std::hypot(size.length, size.width) / 2.0;
+        const double speed = std::abs(velocity.linear_velocity)
+            + radius * std::abs(velocity.angular_velocity);
+        const double distance_between_checks = std::min(size.length, size.width) / 2.0;
+        const std::size_t samples = std::max<std::size_t>(1,
+            static_cast<std::size_t>(
+                std::ceil(speed * step_time_ / distance_between_checks)));
+
+        for (std::size_t i = 1; i <= samples; ++i){
+            const double time = step_time_ * static_cast<double>(i) /
+                static_cast<double>(samples);
+            const Pose pose = robot_.robotNextPose(time);
+            const RectangleCorners corners = calculateRectangleCorners(pose, size);
+
+            if (!environment_.isRobotInside(corners)){
+                robot_.stop();
+                return {StopReason::OutOfEnvironment, false, calculateRaycastResults()};
+            }
+            if (environment_.collides(corners, pose)){
+                robot_.stop();
+                return {StopReason::ObstacleCollision, false, calculateRaycastResults()};
+            }
         }
         robot_.move(step_time_);
         simulation_step_ += 1;
