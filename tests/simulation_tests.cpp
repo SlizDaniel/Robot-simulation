@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <robot_simulation/distance_sensor.hpp>
 #include <robot_simulation/environment.hpp>
+#include <robot_simulation/geometry.hpp>
 #include <robot_simulation/math_constants.hpp>
 #include <robot_simulation/obstacle.hpp>
 #include <robot_simulation/robot.hpp>
@@ -149,6 +150,69 @@ namespace robot_simulation{
         EXPECT_NEAR(actual_pose.theta, robot_pose.theta, tolerance);
         EXPECT_DOUBLE_EQ(actual_velocity.linear_velocity, 0.0);
         EXPECT_DOUBLE_EQ(actual_velocity.angular_velocity, 0.0);
+    }
+
+    TEST(SimulationTests, StopsRobotWhenStepPassesThroughObstacle){
+        const Pose initial_pose {-5.0, 0.0, 0.0};
+        const Rectangle robot_size {2.0, 2.0};
+        Robot robot(initial_pose, Velocity{10.0, 0.0}, robot_size);
+        Environment environment(Rectangle{10.0, 20.0});
+        environment.addObstacle(Obstacle(Pose{0.0, 0.0, 0.0}, Rectangle{1.0, 2.0}));
+        Simulation simulation(1.0, robot, environment);
+
+        const Pose final_pose = robot.robotNextPose(1.0);
+        const Pose midpoint_pose {0.0, 0.0, 0.0};
+        ASSERT_TRUE(environment.isRobotInside(robot));
+        ASSERT_TRUE(environment.isRobotInside(calculateRectangleCorners(final_pose, robot_size)));
+        ASSERT_FALSE(environment.collides(robot));
+        ASSERT_FALSE(environment.collides(calculateRectangleCorners(final_pose, robot_size), final_pose));
+        ASSERT_TRUE(environment.collides(calculateRectangleCorners(midpoint_pose, robot_size), midpoint_pose));
+
+        const SimulationUpdate update = simulation.update();
+
+        EXPECT_EQ(update.stop_reason, StopReason::ObstacleCollision);
+        EXPECT_FALSE(update.step_accepted);
+        EXPECT_NEAR(robot.getPose().x, initial_pose.x, tolerance);
+        EXPECT_EQ(simulation.getSimulationStep(), 0U);
+    }
+
+    TEST(SimulationTests, StopsRobotWhenTurningPassesThroughObstacle){
+        const Pose initial_pose {0.0, 0.0, 0.0};
+        const Rectangle robot_size {0.2, 4.0};
+        Robot robot(initial_pose, Velocity{0.0, pi}, robot_size);
+        Environment environment(Rectangle{10.0, 10.0});
+        environment.addObstacle(Obstacle(Pose{0.0, 1.5, 0.0}, Rectangle{0.2, 0.2}));
+        Simulation simulation(1.0, robot, environment);
+
+        const Pose final_pose = robot.robotNextPose(1.0);
+        const Pose halfway_pose = robot.robotNextPose(0.5);
+        ASSERT_FALSE(environment.collides(robot));
+        ASSERT_FALSE(environment.collides(
+            calculateRectangleCorners(final_pose, robot_size), final_pose));
+        ASSERT_TRUE(environment.collides(
+            calculateRectangleCorners(halfway_pose, robot_size), halfway_pose));
+
+        const SimulationUpdate update = simulation.update();
+
+        EXPECT_EQ(update.stop_reason, StopReason::ObstacleCollision);
+        EXPECT_FALSE(update.step_accepted);
+        EXPECT_NEAR(robot.getPose().theta, initial_pose.theta, tolerance);
+        EXPECT_EQ(simulation.getSimulationStep(), 0U);
+    }
+
+    TEST(SimulationTests, AcceptsFastStepWhenPathIsClear){
+        Robot robot(Pose{-5.0, 0.0, 0.0}, Velocity{10.0, 0.0},
+            Rectangle{2.0, 2.0});
+        Environment environment(Rectangle{10.0, 20.0});
+        Simulation simulation(1.0, robot, environment);
+
+        const SimulationUpdate update = simulation.update();
+
+        EXPECT_EQ(update.stop_reason, StopReason::None);
+        EXPECT_TRUE(update.step_accepted);
+        EXPECT_NEAR(robot.getPose().x, 5.0, tolerance);
+        EXPECT_EQ(simulation.getSimulationStep(), 1U);
+        EXPECT_EQ(robot.getTrajectory().size(), 2U);
     }
 
     TEST(SimulationTests, StopsRobotBeforeLeavingEnvironment){

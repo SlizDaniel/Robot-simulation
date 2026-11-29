@@ -22,6 +22,7 @@ namespace robot_simulation{
         EXPECT_DOUBLE_EQ(actual_pose.theta, pose.theta);
         EXPECT_DOUBLE_EQ(actual_size.width, size.width);
         EXPECT_DOUBLE_EQ(actual_size.length, size.length);
+        EXPECT_FALSE(obstacle.getObstacleId().has_value());
     }
 
     TEST(ObstacleTests, RejectsZeroWidth){
