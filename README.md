@@ -33,6 +33,19 @@ Browser demo: start the server **from the repository root**, then open <http://1
 
 The browser UI lets you edit or import a scene, initialize it, step or start the simulation, and inspect sensor readings and the trajectory. The server holds one session in memory; restarting it clears that session. The UI can export a scene to JSON for later import. See [frontend/README.md](frontend/README.md) for UI details.
 
+### Run the browser demo with Docker
+
+Install [Docker](https://docs.docker.com/get-docker/) and start its engine. From the repository root, build the image and run the server:
+
+```bash
+docker build -t robot-simulator .
+docker run --rm -p 127.0.0.1:8080:8080 robot-simulator
+```
+
+Open <http://127.0.0.1:8080/> to use the UI, or check the server with `curl http://127.0.0.1:8080/api/health`. Keep the `docker run` terminal open while using the UI; press Ctrl+C to stop the server. Port 8080 must be free on your machine. If your Docker installation requires administrator access, prefix the two Docker commands with `sudo`.
+
+The image contains the compiled C++ server and the browser UI; you do not need a local C++ toolchain or Node.js to run it. The first image build downloads the base image, build packages, and CMake dependencies, so it needs internet access. Rebuild the image after changing the C++ code or frontend files. `--rm` removes the stopped container, but keeps the image; simulation state is held in memory and is lost when the container stops. The published port is bound to the host's loopback address, so the browser demo is accessible only from that host.
+
 ## Run the tests
 
 **C++:**
