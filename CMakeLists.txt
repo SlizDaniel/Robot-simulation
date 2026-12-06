@@ -27,6 +27,8 @@ FetchContent_MakeAvailable(nlohmann_json)
 add_library(robot_simulator
     src/robot.cpp
     src/environment.cpp
+    src/occupancy_grid.cpp
+    src/path_planner.cpp
     src/simulation.cpp
     src/geometry.cpp
     src/obstacle.cpp
@@ -75,6 +77,8 @@ add_executable(robot_simulator_tests
     tests/robot_tests.cpp
     tests/obstacle_tests.cpp
     tests/environment_tests.cpp
+    tests/occupancy_grid_tests.cpp
+    tests/path_planner_tests.cpp
     tests/distance_sensor_tests.cpp
     tests/simulation_tests.cpp
     tests/avoid_obstacles_controller_tests.cpp

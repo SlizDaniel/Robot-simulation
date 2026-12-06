@@ -114,7 +114,7 @@ Public headers are in `include/robot_simulation/`, implementations in `src/`, C+
 
 ## HTTP API
 
-The server listens on `127.0.0.1:8080` and serves both the browser UI and these endpoints:
+The server serves the browser UI and API on port 8080 by default:
 
 | Method and path | Purpose |
 | --- | --- |
@@ -122,6 +122,7 @@ The server listens on `127.0.0.1:8080` and serves both the browser UI and these 
 | `POST /api/simulation/init` | Create or replace the session from scene JSON |
 | `GET /api/simulation/config` | Current scene and attached sensor descriptions |
 | `GET /api/simulation/state` | Current simulation snapshot |
+| `POST /api/simulation/goal` | Plan and start navigation to a world-coordinate goal |
 | `POST /api/simulation/step` | Attempt one step |
 | `POST /api/simulation/reset` | Restore the initialized scene |
 
@@ -131,7 +132,15 @@ For example, with the server running, initialize it from the included scene:
 curl -H 'Content-Type: application/json' --data-binary @scenarios/defaul.json http://127.0.0.1:8080/api/simulation/init
 ```
 
-`/config`, `/state`, `/step`, and `/reset` return HTTP 409 until a scene is initialized. After a rejected step, `/step` returns 409 until reset or reinitialization. Sensor IDs in step results match the descriptions returned by `/config`.
+Submit a navigation goal after initialization:
+
+```bash
+curl -H 'Content-Type: application/json' -d '{"x":-4.0,"y":0.0}' http://127.0.0.1:8080/api/simulation/goal
+```
+
+The goal response contains `waypoints` (world-coordinate cell centers followed by the exact goal) and a `navigation` object. The `navigation` object also appears in `/init`, `/state`, `/step`, and `/reset` snapshots. It contains `status` (`Idle`, `FollowingPath`, `GoalReached`, or `Blocked`), zero-based `active_waypoint_index`, `waypoint_count`, and `goal` (`null` while idle). Call `/step` to move the robot; submitting a goal only plans the path. The endpoint uses 20 grid columns and zero safety margin. It returns 400 for malformed coordinates, 409 when the session is unavailable or stopped, and 422 when the goal or route is unsafe or unreachable.
+
+`/config`, `/state`, `/goal`, `/step`, and `/reset` return HTTP 409 until a scene is initialized. After a rejected step, `/step` returns 409 until reset or reinitialization. Sensor IDs in step results match the descriptions returned by `/config`. The server uses port 8080 by default; pass a port as its first argument to use another one.
 
 ## License
 

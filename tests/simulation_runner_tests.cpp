@@ -203,4 +203,86 @@ TEST(SimulationRunnerTests, RejectsInvalidSimulationRayCount) {
 
     EXPECT_THROW({ SimulationRunner runner(config); }, std::invalid_argument);
 }
+
+TEST(SimulationRunnerTests, NavigatesToGoalAndStops) {
+    SceneConfig config = makeConfig();
+    config.environment_size = {20.0, 20.0};
+    config.robot.size = {0.2, 0.2};
+    config.robot.pose = {-3.5, -3.5, 0.0};
+    config.dt = 0.1;
+    SimulationRunner runner(config);
+
+    const auto path = runner.navigateTo({3.5, -3.5}, 20);
+    ASSERT_FALSE(path.empty());
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::FollowingPath);
+    for (int step = 0; step < 300 &&
+        runner.getNavigationStatus() == NavigationStatus::FollowingPath; ++step){
+        ASSERT_TRUE(runner.update().step_accepted);
+    }
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::GoalReached);
+    EXPECT_NEAR(runner.getRobotPose().x, 3.5, tolerance);
+    EXPECT_NEAR(runner.getRobotPose().y, -3.5, tolerance);
+    EXPECT_DOUBLE_EQ(runner.getRobotVelocity().linear_velocity, 0.0);
+    EXPECT_DOUBLE_EQ(runner.getRobotVelocity().angular_velocity, 0.0);
+
+    runner.reset();
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::Idle);
+    EXPECT_TRUE(runner.getNavigationPath().empty());
+}
+
+TEST(SimulationRunnerTests, NavigationRejectsUnsafeGoalWithoutReplacingPath) {
+    SceneConfig config = makeConfig();
+    config.environment_size = {20.0, 20.0};
+    config.robot.size = {0.2, 0.2};
+    config.robot.pose = {-4.5, 0.5, 0.0};
+    config.obstacles.push_back({{0.0, 0.0, 0.0}, {1.0, 1.0}});
+    SimulationRunner runner(config);
+
+    const auto path = runner.navigateTo({4.5, 0.5}, 20);
+    ASSERT_GT(path.size(), 10U);
+    EXPECT_THROW(runner.navigateTo({0.0, 0.0}, 20), std::invalid_argument);
+    EXPECT_THROW(runner.navigateTo({4.5, 0.5}, 20, 4.0), std::invalid_argument);
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::FollowingPath);
+    EXPECT_EQ(runner.getNavigationPath().size(), path.size());
+}
+
+TEST(SimulationRunnerTests, DrivesPlannedDetourAroundObstacle) {
+    SceneConfig config = makeConfig();
+    config.environment_size = {20.0, 20.0};
+    config.robot.size = {0.2, 0.2};
+    config.robot.pose = {-4.5, 0.5, 0.0};
+    config.obstacles.push_back({{0.0, 0.0, 0.0}, {1.0, 1.0}});
+    config.dt = 0.1;
+    SimulationRunner runner(config);
+    runner.navigateTo({4.5, 0.5}, 20);
+
+    for (int step = 0; step < 500 &&
+        runner.getNavigationStatus() == NavigationStatus::FollowingPath; ++step){
+        ASSERT_TRUE(runner.update().step_accepted);
+    }
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::GoalReached);
+    EXPECT_NEAR(runner.getRobotPose().x, 4.5, tolerance);
+    EXPECT_NEAR(runner.getRobotPose().y, 0.5, tolerance);
+    EXPECT_FALSE(runner.isStopped());
+}
+
+TEST(SimulationRunnerTests, TurnsTowardGoalBehindRobot) {
+    SceneConfig config = makeConfig();
+    config.environment_size = {20.0, 20.0};
+    config.robot.size = {0.2, 0.2};
+    config.robot.pose = {0.5, 0.5, 0.0};
+    config.dt = 0.1;
+    SimulationRunner runner(config);
+    runner.navigateTo({-2.5, 0.5}, 20);
+
+    ASSERT_TRUE(runner.update().step_accepted);
+    EXPECT_DOUBLE_EQ(runner.getRobotVelocity().linear_velocity, 0.0);
+    EXPECT_NE(runner.getRobotVelocity().angular_velocity, 0.0);
+    for (int step = 0; step < 300 &&
+        runner.getNavigationStatus() == NavigationStatus::FollowingPath; ++step){
+        ASSERT_TRUE(runner.update().step_accepted);
+    }
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::GoalReached);
+    EXPECT_NEAR(runner.getRobotPose().x, -2.5, tolerance);
+}
 }  // namespace robot_simulation

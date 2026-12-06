@@ -8,6 +8,8 @@
 #include <vector>
 
 namespace robot_simulation {
+    enum class NavigationStatus{Idle, FollowingPath, GoalReached, Blocked};
+
     class SimulationRunner{
         public:
         explicit SimulationRunner(const SceneConfig& config);
@@ -17,6 +19,15 @@ namespace robot_simulation {
         SimulationUpdate update();
 
         void reset();
+
+        std::vector<Point> navigateTo(const Point& goal, int cells_per_side = 20,
+            double safety_margin = 0.0);
+
+        NavigationStatus getNavigationStatus() const;
+
+        const std::vector<Point>& getNavigationPath() const;
+
+        std::size_t getActiveWaypointIndex() const;
 
         Pose getRobotPose() const;
         
