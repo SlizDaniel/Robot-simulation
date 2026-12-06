@@ -10,6 +10,10 @@
 #include <robot_simulation/environment.hpp>
 #include <robot_simulation/obstacle.hpp>
 #include <robot_simulation/math_constants.hpp>
+#include <robot_simulation/occupancy_grid.hpp>
+#include <robot_simulation/path_planner.hpp>
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <stdexcept>
 #include <optional>
@@ -24,6 +28,12 @@ namespace robot_simulation{
         std::unique_ptr <Simulation> simulation;
         std::unique_ptr <Controller> controller;
         std::optional<SimulationUpdate> last_update;
+        std::optional<OccupancyGrid> occupancy_grid;
+        int grid_cells_per_side = 0;
+        double grid_safety_margin = 0.0;
+        std::vector<Point> navigation_path;
+        std::size_t next_waypoint = 0;
+        NavigationStatus navigation_status = NavigationStatus::Idle;
 
         bool stopped = false;
 
@@ -60,18 +70,125 @@ namespace robot_simulation{
             throw std::logic_error("Session stopped! Reset required.");
         }
 
-        Velocity initial_velocity = config_.robot.velocity;
-        session_->robot.setVelocity(initial_velocity.linear_velocity, initial_velocity.angular_velocity);
-        Velocity controller_velocity = session_->controller->calculateVelocity(session_->robot,
-            session_->environment, config_.ray_count, session_->front_sensors);
-        session_->robot.setVelocity(controller_velocity.linear_velocity,
-            controller_velocity.angular_velocity);
+        if (session_->navigation_status == NavigationStatus::FollowingPath){
+            const Pose pose = session_->robot.getPose();
+            while (session_->next_waypoint < session_->navigation_path.size()){
+                const Point waypoint = session_->navigation_path[session_->next_waypoint];
+                if (std::hypot(waypoint.x - pose.x, waypoint.y - pose.y) > 1e-8) break;
+                ++session_->next_waypoint;
+            }
+            if (session_->next_waypoint == session_->navigation_path.size()){
+                session_->navigation_status = NavigationStatus::GoalReached;
+                session_->robot.stop();
+            }
+            else{
+                const Point waypoint = session_->navigation_path[session_->next_waypoint];
+                const double dx = waypoint.x - pose.x;
+                const double dy = waypoint.y - pose.y;
+                const double error = std::atan2(std::sin(std::atan2(dy, dx) - pose.theta),
+                    std::cos(std::atan2(dy, dx) - pose.theta));
+                if (std::abs(error) > 1e-10){
+                    const double turn = std::min(pi / 2.0, std::abs(error) / config_.dt);
+                    session_->robot.setVelocity(0.0, std::copysign(turn, error));
+                }
+                else{
+                    const double speed = std::min(std::abs(config_.robot.velocity.linear_velocity),
+                        std::hypot(dx, dy) / config_.dt);
+                    session_->robot.setVelocity(speed, 0.0);
+                }
+            }
+        }
+        else if (session_->navigation_status == NavigationStatus::GoalReached){
+            session_->robot.stop();
+        }
+        else{
+            Velocity initial_velocity = config_.robot.velocity;
+            session_->robot.setVelocity(initial_velocity.linear_velocity, initial_velocity.angular_velocity);
+            Velocity controller_velocity = session_->controller->calculateVelocity(session_->robot,
+                session_->environment, config_.ray_count, session_->front_sensors);
+            session_->robot.setVelocity(controller_velocity.linear_velocity,
+                controller_velocity.angular_velocity);
+        }
         SimulationUpdate update = session_->simulation->update();
         session_->last_update = update;
         if (!update.step_accepted){
             session_->stopped = true;
+            if (session_->navigation_status == NavigationStatus::FollowingPath){
+                session_->navigation_status = NavigationStatus::Blocked;
+            }
+        }
+        else if (session_->navigation_status == NavigationStatus::FollowingPath &&
+            session_->next_waypoint + 1 == session_->navigation_path.size()){
+            const Point goal = session_->navigation_path.back();
+            const Pose pose = session_->robot.getPose();
+            if (std::hypot(goal.x - pose.x, goal.y - pose.y) <= 1e-8){
+                session_->navigation_status = NavigationStatus::GoalReached;
+                session_->robot.stop();
+            }
         }
         return update;
+    }
+
+    std::vector<Point> SimulationRunner::navigateTo(const Point& goal, int cells_per_side,
+        double safety_margin){
+        if (session_->stopped){
+            throw std::logic_error("Session stopped! Reset required.");
+        }
+        if (config_.robot.velocity.linear_velocity == 0.0){
+            throw std::invalid_argument("Navigation requires a nonzero configured linear speed");
+        }
+        if (!session_->occupancy_grid || session_->grid_cells_per_side != cells_per_side ||
+            session_->grid_safety_margin != safety_margin){
+            OccupancyGrid rebuilt(session_->environment, session_->robot,
+                cells_per_side, safety_margin);
+            session_->occupancy_grid = std::move(rebuilt);
+            session_->grid_cells_per_side = cells_per_side;
+            session_->grid_safety_margin = safety_margin;
+        }
+        const OccupancyGrid& grid = *session_->occupancy_grid;
+        const Pose pose = session_->robot.getPose();
+        const SquareId start = grid.getSquareId({pose.x, pose.y});
+        const SquareId destination = grid.getSquareId(goal);
+        const std::vector<SquareId> cells = planPath(grid, start, destination);
+        if (cells.empty()){
+            throw std::runtime_error("No path to destination");
+        }
+        std::vector<Point> waypoints;
+        waypoints.reserve(cells.size() + 1);
+        for (SquareId cell : cells){
+            waypoints.push_back(grid.getSquareCentre(cell));
+        }
+        waypoints.push_back(goal);
+        session_->navigation_path = std::move(waypoints);
+        session_->next_waypoint = 0;
+        session_->navigation_status = std::hypot(goal.x - pose.x, goal.y - pose.y) <= 1e-8 ?
+            NavigationStatus::GoalReached : NavigationStatus::FollowingPath;
+        if (session_->navigation_status == NavigationStatus::GoalReached){
+            session_->robot.stop();
+        }
+        return session_->navigation_path;
+    }
+
+    NavigationStatus SimulationRunner::getNavigationStatus() const{
+        return session_->navigation_status;
+    }
+
+    const std::vector<Point>& SimulationRunner::getNavigationPath() const{
+        return session_->navigation_path;
+    }
+
+    std::size_t SimulationRunner::getActiveWaypointIndex() const{
+        if (session_->navigation_status == NavigationStatus::GoalReached){
+            return session_->navigation_path.size();
+        }
+        std::size_t index = session_->next_waypoint;
+        const Pose pose = session_->robot.getPose();
+        while (index < session_->navigation_path.size()){
+            const Point waypoint = session_->navigation_path[index];
+            if (std::hypot(waypoint.x - pose.x, waypoint.y - pose.y) > 1e-8) break;
+            ++index;
+        }
+        return index;
     }
 
     void SimulationRunner::reset(){
