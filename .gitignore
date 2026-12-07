@@ -30,3 +30,5 @@ venv/
 
 # Temporary files
 *~
+
+/Robot-Simulator-v0.6-Roadmap.md
