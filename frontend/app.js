@@ -22,7 +22,9 @@ const state = {
   active: null,
   sensors: [],
   snapshot: null,
+  navigationPath: [],
   trajectory: [],
+  trajectoryNextIndex: 0,
   connected: false,
   dirty: true,
   invalid: false,
@@ -121,6 +123,28 @@ async function request(path, options = {}) {
     throw error;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function readTrajectory(from = 0, existing = []) {
+  let poses = existing.slice();
+  let page = await request(`/api/simulation/trajectory?from=${from}`);
+  if (page.total_count - from > 5000) {
+    from = page.total_count - 5000;
+    poses = [];
+    page = await request(`/api/simulation/trajectory?from=${from}`);
+  }
+  while (true) {
+    if (page.from !== from || !Array.isArray(page.poses) ||
+        page.next_index !== from + page.poses.length || page.next_index > page.total_count ||
+        (page.next_index === from && from < page.total_count)) {
+      throw new Error("Nieprawidłowa odpowiedź trajektorii. Zsynchronizuj sesję.");
+    }
+    poses.push(...page.poses);
+    if (poses.length > 5000) poses.splice(0, poses.length - 5000);
+    from = page.next_index;
+    if (from === page.total_count) return { poses, nextIndex: from };
+    page = await request(`/api/simulation/trajectory?from=${from}`);
   }
 }
 
@@ -241,14 +265,24 @@ function readDraftFromForm(showError = false) {
   return true;
 }
 
+function terminalNavigationMessage(status) {
+  if (status === "GoalReached") return "Cel osiągnięty.";
+  if (status === "Failed") return "Nawigacja nieudana: przekroczono limit kroków.";
+  return null;
+}
+
 function renderControls() {
   const active = Boolean(state.active);
-  const ready = !state.needsSync && state.connected && active && !state.dirty && !state.invalid && !state.busy && !state.snapshot?.stopped;
+  const navigationStatus = state.snapshot?.navigation?.status;
+  const ready = !state.needsSync && state.connected && active && !state.dirty && !state.invalid && !state.busy && !state.snapshot?.stopped && !terminalNavigationMessage(navigationStatus);
   el("initialize").disabled = state.needsSync || !state.connected || state.busy || state.running;
   el("start").disabled = !ready || state.running;
   el("step").disabled = !ready || state.running;
   el("pause").disabled = !state.running;
   el("reset").disabled = state.needsSync || !state.connected || !active || state.busy || state.running;
+  const canNavigate = !state.needsSync && state.connected && active && !state.dirty &&
+    !state.invalid && !state.busy && !state.running && !state.snapshot?.stopped;
+  for (const id of ["goal-x", "goal-y", "navigate"]) el(id).disabled = !canNavigate;
   form.querySelectorAll("input, button").forEach((input) => { input.disabled = state.busy || state.running; });
   el("add-obstacle").disabled = state.busy || state.running || state.invalid;
   form.querySelectorAll(".remove-obstacle, .duplicate-obstacle").forEach((button) => {
@@ -268,7 +302,9 @@ function renderControls() {
   el("view-mode").classList.toggle("dirty", state.dirty);
   const runState = el("run-state");
   runState.textContent = state.needsSync ? "Wymaga synchronizacji" : !active ? "Nie zainicjowano" : state.running ? "W ruchu" :
-    state.snapshot?.stopped ? "Zatrzymano" : state.dirty ? "Projekt zmieniony" : "Gotowa";
+    state.snapshot?.stopped ? "Zatrzymano" : navigationStatus === "Failed" ? "Nawigacja nieudana" :
+    navigationStatus === "GoalReached" ? "Cel osiągnięty" : state.dirty ? "Projekt zmieniony" :
+    navigationStatus === "FollowingPath" ? "Nawigacja" : "Gotowa";
   runState.className = `run-state ${state.running ? "running" : state.snapshot?.stopped ? "stopped" : ""}`;
 }
 
@@ -280,6 +316,14 @@ function renderTelemetry() {
   el("metric-heading").textContent = snapshot ? `${format(snapshot.robot_pose.theta)} rad` : "—";
   el("metric-linear").textContent = snapshot ? `${format(snapshot.robot_velocity.linear_velocity)} j.d./j.t.` : "—";
   el("metric-angular").textContent = snapshot ? `${format(snapshot.robot_velocity.angular_velocity)} rad/j.t.` : "—";
+  const navigation = snapshot?.navigation;
+  const navigationLabels = { Idle: "Brak celu", FollowingPath: "W drodze", GoalReached: "Cel osiągnięty",
+    Blocked: "Zablokowany", Failed: "Limit kroków" };
+  el("navigation-status").textContent = navigationLabels[navigation?.status] || "Brak celu";
+  el("navigation-goal").textContent = navigation?.goal ?
+    `${format(navigation.goal.x)}, ${format(navigation.goal.y)}` : "—";
+  el("navigation-progress").textContent = navigation?.waypoint_count ?
+    `${Math.min(navigation.active_waypoint_index + 1, navigation.waypoint_count)} z ${navigation.waypoint_count}` : "—";
 
   const labels = { front_left: "Lewy przedni", front: "Przedni", front_right: "Prawy przedni" };
   const results = new Map((snapshot?.update?.raycast_results || []).map((item) => [item.sensor_id, item]));
@@ -318,6 +362,8 @@ async function initialize() {
     });
     const config = await request("/api/simulation/config");
     const snapshot = await request("/api/simulation/state");
+    const path = await request("/api/simulation/path");
+    const trajectory = await readTrajectory();
     const activeScene = sceneFromConfig(config);
     if (JSON.stringify(activeScene) !== JSON.stringify(requestedScene)) {
       throw new Error("Aktywna konfiguracja zmieniła się podczas inicjalizacji. Zsynchronizuj sesję.");
@@ -326,13 +372,18 @@ async function initialize() {
     state.draft = structuredClone(state.active);
     state.sensors = config.sensors || [];
     acceptSnapshot(snapshot);
+    state.snapshot.navigation = path.navigation;
+    state.navigationPath = path.waypoints;
+    state.trajectory = trajectory.poses;
+    state.trajectoryNextIndex = trajectory.nextIndex;
     state.needsSync = false;
     state.history = [];
     state.selected = null;
-    state.trajectory = [snapshot.robot_pose];
+    el("goal-x").value = "";
+    el("goal-y").value = "";
     updateDirty();
     fillForm();
-    setMessage("Scena zainicjowana. Użyj Start lub Step.");
+    setMessage("Scena zainicjowana. Wyznacz trasę lub użyj Start / Step.");
   } catch (error) {
     if (error.status === 400) state.needsSync = false;
     setMessage(`Inicjalizacja nie została potwierdzona: ${error.message}`, true);
@@ -342,21 +393,62 @@ async function initialize() {
   }
 }
 
+async function submitGoal(event) {
+  event.preventDefault();
+  if (state.busy || state.running || state.needsSync || !state.active || state.dirty ||
+      state.invalid || state.snapshot?.stopped) return;
+  if (!el("goal-form").checkValidity()) {
+    el("goal-form").reportValidity();
+    return;
+  }
+  const goal = { x: el("goal-x").valueAsNumber, y: el("goal-y").valueAsNumber };
+  if (!Number.isFinite(goal.x) || !Number.isFinite(goal.y)) return;
+  state.busy = true;
+  state.needsSync = true;
+  renderControls();
+  try {
+    const route = await request("/api/simulation/goal", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(goal),
+    });
+    state.navigationPath = route.waypoints;
+    state.snapshot.navigation = route.navigation;
+    state.animation = null;
+    state.needsSync = false;
+    setMessage(terminalNavigationMessage(route.navigation.status) ||
+      "Trasa wyznaczona. Użyj Start lub Step.");
+  } catch (error) {
+    if (error.status === 400 || error.status === 422) state.needsSync = false;
+    setMessage(`Nie udało się wyznaczyć trasy: ${error.message}`, true);
+  } finally {
+    state.busy = false;
+    renderAll();
+  }
+}
+
 async function performStep() {
-  if (state.busy || !state.active || state.snapshot?.stopped) return false;
+  if (state.busy || state.needsSync || !state.active || state.snapshot?.stopped) return false;
+  const terminalMessage = terminalNavigationMessage(state.snapshot?.navigation?.status);
+  if (terminalMessage) {
+    stopPlayback(terminalMessage);
+    return false;
+  }
   state.busy = true;
   renderControls();
   state.needsSync = true;
   try {
     const snapshot = await request("/api/simulation/step", { method: "POST" });
+    const trajectory = await readTrajectory(state.trajectoryNextIndex, state.trajectory);
     acceptSnapshot(snapshot, true);
+    state.trajectory = trajectory.poses;
+    state.trajectoryNextIndex = trajectory.nextIndex;
     state.needsSync = false;
-    if (snapshot.update?.step_accepted) {
-      state.trajectory.push(snapshot.robot_pose);
-      if (state.trajectory.length > 5000) state.trajectory.shift();
-    }
     if (snapshot.stopped) {
       stopPlayback("Symulacja zatrzymana. Zobacz przyczynę w telemetrii lub użyj Reset.");
+      return false;
+    }
+    const terminalMessage = terminalNavigationMessage(snapshot.navigation?.status);
+    if (terminalMessage) {
+      stopPlayback(terminalMessage);
       return false;
     }
     setMessage(`Wykonano krok ${snapshot.simulation_step}.`);
@@ -383,9 +475,13 @@ async function reset() {
   renderControls();
   state.needsSync = true;
   try {
-    acceptSnapshot(await request("/api/simulation/reset", { method: "POST" }));
+    const snapshot = await request("/api/simulation/reset", { method: "POST" });
+    const trajectory = await readTrajectory();
+    acceptSnapshot(snapshot);
+    state.navigationPath = [];
+    state.trajectory = trajectory.poses;
+    state.trajectoryNextIndex = trajectory.nextIndex;
     state.needsSync = false;
-    state.trajectory = [state.snapshot.robot_pose];
     setMessage(state.dirty || state.invalid ?
       "Aktywna sesja została zresetowana; niezastosowany projekt pozostał w edytorze." :
       "Sesja przywrócona do początku aktywnej sceny.");
@@ -410,19 +506,30 @@ async function synchronize() {
     catch (error) { if (error.status !== 409) throw error; }
     if (config) {
       const snapshot = await request("/api/simulation/state");
+      const path = await request("/api/simulation/path");
+      const trajectory = await readTrajectory();
       state.active = sceneFromConfig(config);
       state.sensors = config.sensors || [];
       acceptSnapshot(snapshot);
-      state.trajectory = [snapshot.robot_pose];
+      state.snapshot.navigation = path.navigation;
+      state.navigationPath = path.waypoints;
+      state.trajectory = trajectory.poses;
+      state.trajectoryNextIndex = trajectory.nextIndex;
+      el("goal-x").value = path.navigation.goal?.x ?? "";
+      el("goal-y").value = path.navigation.goal?.y ?? "";
       if (!keepDraft) { state.draft = structuredClone(state.active); fillForm(); }
       updateDirty();
-      setMessage("Sesja zsynchronizowana. Ślad zaczyna się od bieżącej pozycji. Projekt edytora został zachowany.");
+      setMessage("Sesja zsynchronizowana. Trasa i ślad zostały odtworzone z serwera.");
     } else {
       state.active = null;
       state.sensors = [];
       state.snapshot = null;
       state.animation = null;
+      state.navigationPath = [];
       state.trajectory = [];
+      state.trajectoryNextIndex = 0;
+      el("goal-x").value = "";
+      el("goal-y").value = "";
       updateDirty();
       setMessage("Serwer nie ma aktywnej sesji. Kliknij Initialize, aby zastosować projekt.");
     }
@@ -537,6 +644,36 @@ function drawTrajectory() {
   ctx.restore();
 }
 
+function drawNavigationPath() {
+  const path = state.navigationPath;
+  if (!path.length) return;
+  ctx.save();
+  ctx.strokeStyle = "#74d9bd";
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 5]);
+  ctx.beginPath();
+  path.forEach((waypoint, index) => {
+    const point = worldToScreen(waypoint);
+    if (index === 0) ctx.moveTo(point.x, point.y);
+    else ctx.lineTo(point.x, point.y);
+  });
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const goal = worldToScreen(path.at(-1));
+  ctx.beginPath();
+  ctx.arc(goal.x, goal.y, 6, 0, 2 * Math.PI);
+  ctx.stroke();
+  const active = state.snapshot?.navigation?.active_waypoint_index;
+  if (active < path.length) {
+    const point = worldToScreen(path[active]);
+    ctx.fillStyle = "#74d9bd";
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 3, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawSensors(robotPose) {
   if (!state.sensors.length) return;
   ctx.save();
@@ -596,6 +733,7 @@ function renderCanvas() {
   const envWidth = scene.environment.length * scale;
   const envHeight = scene.environment.width * scale;
   drawGrid(scene, state.view.centerX - envWidth / 2, state.view.centerY - envHeight / 2, envWidth, envHeight);
+  if (!state.dirty) drawNavigationPath();
   if (!state.dirty && el("show-trail").checked) drawTrajectory();
 
   scene.obstacles.forEach((obstacle, index) => {
@@ -748,6 +886,7 @@ el("add-obstacle").addEventListener("click", () => {
   fillForm();
 });
 el("initialize").addEventListener("click", initialize);
+el("goal-form").addEventListener("submit", submitGoal);
 el("start").addEventListener("click", () => {
   if (state.running || state.busy || state.dirty || !state.active || state.snapshot?.stopped) return;
   state.running = true;

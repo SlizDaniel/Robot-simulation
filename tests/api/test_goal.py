@@ -1,3 +1,5 @@
+import math
+
 import pytest
 import requests
 
@@ -52,6 +54,38 @@ def test_goal_plans_and_step_reaches_destination(server, scene):
     assert reset.status_code == 200
     assert reset.json()["navigation"]["status"] == "Idle"
     assert reset.json()["navigation"]["goal"] is None
+
+
+def test_goal_detours_around_obstacle_without_collision(server, scene):
+    scene = navigation_scene(scene)
+    scene["robot"]["pose"] = {"x": -4.5, "y": 0.5, "theta": 0.0}
+    scene["obstacles"] = [{
+        "pose": {"x": 0.0, "y": 0.0, "theta": 0.0},
+        "size": {"width": 1.0, "length": 1.0},
+    }]
+    initialized = requests.post(f"{server}/api/simulation/init", json=scene, timeout=5)
+    assert initialized.status_code == 200
+
+    goal = {"x": 4.5, "y": 0.5}
+    planned = requests.post(f"{server}/api/simulation/goal", json=goal, timeout=5)
+    assert planned.status_code == 200
+    assert planned.json()["navigation"]["status"] == "FollowingPath"
+    assert any(point["y"] != goal["y"] for point in planned.json()["waypoints"])
+
+    for _ in range(500):
+        response = requests.post(f"{server}/api/simulation/step", timeout=5)
+        assert response.status_code == 200
+        snapshot = response.json()
+        assert snapshot["update"]["step_accepted"] is True
+        assert snapshot["update"]["stop_reason"] == "None"
+        assert snapshot["stopped"] is False
+        if snapshot["navigation"]["status"] == "GoalReached":
+            break
+    else:
+        pytest.fail("Obstacle detour did not reach the goal within 500 steps")
+
+    assert math.hypot(snapshot["robot_pose"]["x"] - goal["x"],
+                      snapshot["robot_pose"]["y"] - goal["y"]) <= 0.05
 
 
 def test_invalid_or_unreachable_goal_preserves_active_path(server, scene):

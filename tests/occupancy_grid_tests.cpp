@@ -61,10 +61,49 @@ namespace robot_simulation{
         EXPECT_TRUE(rotated_grid.isOccupied({6, 6}));
     }
 
-    TEST(OccupancyGridTests, RejectsNonSquareDivisionAndInvalidCellIds){
+    TEST(OccupancyGridTests, ClipsLastRowInRectangularScene){
         const Environment rectangular_environment(Rectangle{10.0, 12.0});
         const Robot robot(Pose{}, Velocity{}, Rectangle{0.2, 0.2});
-        EXPECT_THROW(OccupancyGrid(rectangular_environment, robot, 5), std::invalid_argument);
+        const OccupancyGrid grid(rectangular_environment, robot, 20);
+
+        EXPECT_NEAR(grid.getOccupancyGridSize(), 0.6, tolerance);
+        EXPECT_EQ(grid.getColumnCount(), 20U);
+        EXPECT_EQ(grid.getRowCount(), 17U);
+        expectPointNear(grid.getSquareCentre({10, 16}), Point{0.3, 4.8});
+        EXPECT_EQ(grid.getSquareId({0.0, 4.9}), (SquareId{10, 16}));
+        EXPECT_THROW(grid.getSquareId({0.0, 5.0}), std::out_of_range);
+        EXPECT_THROW(grid.getSquareId({0.0, 5.1}), std::out_of_range);
+        EXPECT_TRUE(grid.isOccupied({10, 16}));
+        EXPECT_FALSE(grid.isOccupied({10, 8}));
+    }
+
+    TEST(OccupancyGridTests, AppliesRotationAndClearanceInRectangularScene){
+        Environment straight_environment(Rectangle{10.0, 12.0});
+        straight_environment.addObstacle(Obstacle(Pose{0.0, 0.0, 0.0}, Rectangle{0.5, 4.0}));
+        Environment rotated_environment(Rectangle{10.0, 12.0});
+        rotated_environment.addObstacle(Obstacle(Pose{0.0, 0.0, pi / 4.0}, Rectangle{0.5, 4.0}));
+        const Robot robot(Pose{}, Velocity{}, Rectangle{0.2, 0.2});
+
+        const OccupancyGrid straight_grid(straight_environment, robot, 10);
+        const OccupancyGrid rotated_grid(rotated_environment, robot, 10);
+        EXPECT_FALSE(straight_grid.isOccupied({6, 5}));
+        EXPECT_TRUE(rotated_grid.isOccupied({6, 5}));
+    }
+
+    TEST(OccupancyGridTests, SafetyMarginClosesNarrowCorridor){
+        Environment environment(Rectangle{10.0, 12.0});
+        environment.addObstacle(Obstacle(Pose{0.0, 1.2, 0.0}, Rectangle{1.0, 8.0}));
+        environment.addObstacle(Obstacle(Pose{0.0, -1.2, 0.0}, Rectangle{1.0, 8.0}));
+        const Robot robot(Pose{}, Velocity{}, Rectangle{0.2, 0.2});
+
+        const OccupancyGrid grid(environment, robot, 20);
+        const OccupancyGrid grid_with_margin(environment, robot, 20, 0.1);
+        EXPECT_FALSE(grid.isOccupied({10, 8}));
+        EXPECT_TRUE(grid_with_margin.isOccupied({10, 8}));
+    }
+
+    TEST(OccupancyGridTests, RejectsInvalidCellIdsAndMargins){
+        const Robot robot(Pose{}, Velocity{}, Rectangle{0.2, 0.2});
 
         const Environment square_environment(Rectangle{10.0, 10.0});
         const OccupancyGrid grid(square_environment, robot, 10);

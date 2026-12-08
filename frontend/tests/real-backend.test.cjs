@@ -7,7 +7,8 @@ const net = require('node:net');
 const path = require('node:path');
 
 const projectRoot = path.resolve(__dirname, '../..');
-const serverBinary = path.join(projectRoot, 'build/robot_simulator_server');
+const serverBinary = process.env.ROBOT_SIMULATOR_SERVER_BINARY ||
+  path.join(projectRoot, 'build/robot_simulator_server');
 const baseUrl = 'http://127.0.0.1:8080';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -146,6 +147,71 @@ test('smoke tests against the real C++ HTTP server', { timeout: 60000 }, async t
         assert.equal(await page.locator('#metric-step').innerText(), '0');
         assert.equal(await page.evaluate(() => state.trajectory.length), 1);
         assert.equal(activeSteps, 0);
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    });
+
+    await t.test('goal navigation and trajectory survive a browser reload', async () => {
+      const { page, errors } = await newPage(browser);
+      try {
+        const scene = JSON.parse(fs.readFileSync(path.join(projectRoot, 'scenarios/navigation_detour.json'), 'utf8'));
+        await page.locator('#scene-file').setInputFiles({ name: 'detour.json', mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify(scene)) });
+        await initialize(page);
+        await page.locator('#goal-x').fill('4.5');
+        await page.locator('#goal-y').fill('0.5');
+        await page.click('#navigate');
+        await page.waitForFunction(() => document.querySelector('#navigation-status').textContent === 'W drodze');
+        assert.equal(await page.evaluate(() => state.navigationPath.some(point => point.y !== 0.5)), true);
+        await page.selectOption('#pace', '100');
+        await page.click('#start');
+        await page.waitForFunction(() => document.querySelector('#run-state').textContent === 'Cel osiągnięty',
+          null, { timeout: 50000 });
+        const snapshot = await (await fetch(`${baseUrl}/api/simulation/state`)).json();
+        assert.equal(snapshot.navigation.status, 'GoalReached');
+        assert.ok(Math.hypot(snapshot.robot_pose.x - 4.5, snapshot.robot_pose.y - 0.5) <= 0.05);
+        assert.equal(await page.locator('#start').isDisabled(), true);
+        assert.equal(await page.locator('#step').isDisabled(), true);
+        assert.equal(await page.locator('#navigate').isDisabled(), false);
+        const trailLength = await page.evaluate(() => state.trajectory.length);
+        assert.ok(trailLength > 1);
+
+        await page.reload();
+        await page.waitForFunction(() => document.querySelector('#navigation-status').textContent === 'Cel osiągnięty');
+        assert.equal(await page.evaluate(() => state.trajectory.length), trailLength);
+        assert.equal(await page.evaluate(() => state.navigationPath.at(-1).x), 4.5);
+        await page.locator('#goal-x').fill('3.5');
+        await page.click('#navigate');
+        await page.waitForFunction(() => document.querySelector('#navigation-status').textContent === 'W drodze');
+        await page.click('#reset');
+        await page.waitForFunction(() => document.querySelector('#navigation-status').textContent === 'Brak celu');
+        assert.deepEqual(await page.evaluate(() => state.navigationPath), []);
+        assert.equal(await page.evaluate(() => state.trajectory.length), 1);
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    });
+
+    await t.test('unreachable goal preserves the active route and session', async () => {
+      const { page, errors } = await newPage(browser);
+      try {
+        const scene = JSON.parse(fs.readFileSync(path.join(projectRoot, 'scenarios/navigation_unreachable.json'), 'utf8'));
+        await page.locator('#scene-file').setInputFiles({ name: 'unreachable.json', mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify(scene)) });
+        await initialize(page);
+        await page.locator('#goal-x').fill('-3.5');
+        await page.locator('#goal-y').fill('0.5');
+        await page.click('#navigate');
+        await page.waitForFunction(() => document.querySelector('#navigation-status').textContent === 'W drodze');
+        const routeBefore = await (await fetch(`${baseUrl}/api/simulation/path`)).json();
+        const stateBefore = await (await fetch(`${baseUrl}/api/simulation/state`)).json();
+
+        await page.locator('#goal-x').fill('4.5');
+        await page.click('#navigate');
+        await page.waitForFunction(() => document.querySelector('#message').textContent.includes('Nie udało się wyznaczyć trasy'));
+        assert.deepEqual(await (await fetch(`${baseUrl}/api/simulation/path`)).json(), routeBefore);
+        assert.deepEqual(await (await fetch(`${baseUrl}/api/simulation/state`)).json(), stateBefore);
+        assert.deepEqual(await page.evaluate(() => state.navigationPath), routeBefore.waypoints);
+        assert.equal(await page.locator('#step').isDisabled(), false);
         assert.deepEqual(errors, []);
       } finally { await page.close(); }
     });

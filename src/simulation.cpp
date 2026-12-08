@@ -29,16 +29,27 @@ namespace robot_simulation{
         return results;
     }
 
-    SimulationUpdate Simulation::update(){
+    SimulationUpdate Simulation::update(std::size_t max_collision_samples){
+        if (max_collision_samples == 0 || max_collision_samples > 1000000){
+            throw std::invalid_argument("Maximum collision samples must be between 1 and 1000000");
+        }
         const Rectangle size = robot_.getSize();
         const Velocity velocity = robot_.getVelocity();
         const double radius = std::hypot(size.length, size.width) / 2.0;
         const double speed = std::abs(velocity.linear_velocity)
             + radius * std::abs(velocity.angular_velocity);
         const double distance_between_checks = std::min(size.length, size.width) / 2.0;
+        if (!std::isfinite(radius) || !std::isfinite(speed) ||
+            !std::isfinite(distance_between_checks) || distance_between_checks <= 0.0){
+            throw std::invalid_argument("Invalid collision sampling configuration");
+        }
+        const double required_samples = speed * step_time_ / distance_between_checks;
+        if (!std::isfinite(required_samples) ||
+            required_samples > static_cast<double>(max_collision_samples)){
+            throw std::invalid_argument("Collision sampling exceeds configured sample limit");
+        }
         const std::size_t samples = std::max<std::size_t>(1,
-            static_cast<std::size_t>(
-                std::ceil(speed * step_time_ / distance_between_checks)));
+            static_cast<std::size_t>(std::ceil(required_samples)));
 
         for (std::size_t i = 1; i <= samples; ++i){
             const double time = step_time_ * static_cast<double>(i) /

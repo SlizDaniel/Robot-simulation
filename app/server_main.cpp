@@ -1,4 +1,6 @@
 #include <robot_simulation/simulation_runner.hpp>
+#include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <mutex>
 #include <httplib.h>
@@ -23,6 +25,7 @@ namespace {
             case robot_simulation::NavigationStatus::FollowingPath: status_name = "FollowingPath"; break;
             case robot_simulation::NavigationStatus::GoalReached: status_name = "GoalReached"; break;
             case robot_simulation::NavigationStatus::Blocked: status_name = "Blocked"; break;
+            case robot_simulation::NavigationStatus::Failed: status_name = "Failed"; break;
         }
         const auto& path = runner.getNavigationPath();
         robot_simulation::json navigation = {
@@ -35,6 +38,14 @@ namespace {
             navigation["goal"] = {{"x", path.back().x}, {"y", path.back().y}};
         }
         return navigation;
+    }
+
+    robot_simulation::json pathToJson(const robot_simulation::SimulationRunner& runner) {
+        robot_simulation::json waypoints = robot_simulation::json::array();
+        for (const auto& point : runner.getNavigationPath()) {
+            waypoints.push_back({{"x", point.x}, {"y", point.y}});
+        }
+        return {{"navigation", navigationToJson(runner)}, {"waypoints", std::move(waypoints)}};
     }
 
     std::string snapshotWithNavigation(const robot_simulation::SimulationRunner& runner) {
@@ -118,6 +129,54 @@ int main(int argc, char* argv[]) {
             res.set_content(snapshot_json, "application/json");
         });
 
+        server.Get("/api/simulation/path", [&state](const httplib::Request&, httplib::Response& res) {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if (!state.runner) {
+                res.status = 409;
+                res.set_content(R"({"error":"Simulation is not initialized"})", "application/json");
+                return;
+            }
+            res.set_content(pathToJson(*state.runner).dump(), "application/json");
+        });
+
+        server.Get("/api/simulation/trajectory", [&state](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if (!state.runner) {
+                res.status = 409;
+                res.set_content(R"({"error":"Simulation is not initialized"})", "application/json");
+                return;
+            }
+
+            std::size_t from = 0;
+            if (req.has_param("from")) {
+                const std::string value = req.get_param_value("from");
+                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), from);
+                if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
+                    res.status = 400;
+                    res.set_content(R"({"error":"from must be a nonnegative integer"})", "application/json");
+                    return;
+                }
+            }
+
+            const auto& trajectory = state.runner->getTrajectory();
+            if (from > trajectory.size()) {
+                res.status = 400;
+                res.set_content(R"({"error":"from exceeds trajectory length"})", "application/json");
+                return;
+            }
+            constexpr std::size_t page_size = 500;
+            const std::size_t next_index = from + std::min(page_size, trajectory.size() - from);
+            robot_simulation::json poses = robot_simulation::json::array();
+            for (std::size_t index = from; index < next_index; ++index) {
+                const auto& pose = trajectory[index];
+                poses.push_back({{"x", pose.x}, {"y", pose.y}, {"theta", pose.theta}});
+            }
+            res.set_content(robot_simulation::json{
+                {"from", from}, {"next_index", next_index},
+                {"total_count", trajectory.size()}, {"poses", std::move(poses)}
+            }.dump(), "application/json");
+        });
+
         server.Post("/api/simulation/goal", [&state](const httplib::Request& req, httplib::Response& res) {
             robot_simulation::json body;
             try {
@@ -152,15 +211,8 @@ int main(int argc, char* argv[]) {
                 return;
             }
             try {
-                const auto path = state.runner->navigateTo(goal);
-                robot_simulation::json waypoints = robot_simulation::json::array();
-                for (const auto& point : path) {
-                    waypoints.push_back({{"x", point.x}, {"y", point.y}});
-                }
-                res.set_content(robot_simulation::json{
-                    {"navigation", navigationToJson(*state.runner)},
-                    {"waypoints", std::move(waypoints)}
-                }.dump(), "application/json");
+                state.runner->navigateTo(goal);
+                res.set_content(pathToJson(*state.runner).dump(), "application/json");
             } catch (const std::invalid_argument& error) {
                 res.status = 422;
                 res.set_content(robot_simulation::json{{"error", error.what()}}.dump(),
@@ -221,7 +273,19 @@ int main(int argc, char* argv[]) {
                     return;
                 }
 
-                state.runner->update();
+                try {
+                    state.runner->update();
+                } catch (const std::invalid_argument& error) {
+                    res.status = 422;
+                    res.set_content(robot_simulation::json{{"error", error.what()}}.dump(),
+                                    "application/json");
+                    return;
+                } catch (const std::logic_error& error) {
+                    res.status = 409;
+                    res.set_content(robot_simulation::json{{"error", error.what()}}.dump(),
+                                    "application/json");
+                    return;
+                }
                 snapshot_json = snapshotWithNavigation(*state.runner);
             }
 

@@ -23,7 +23,8 @@ test('editor, playback, synchronization and responsive canvas', { timeout: 60000
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    let config = null, snapshot = null, failConfig = false, hangStep = false;
+    let config = null, snapshot = null, routePath = [], trajectory = [];
+    let failConfig = false, hangStep = false, terminalNextStep = null;
     let shiftSnapshotAfterInit = true, mismatchConfigOnce = false;
     let inFlight = 0, maxInFlight = 0, stepRequests = 0;
     const sensors = ['front_left', 'front', 'front_right'].map((role, id) => ({
@@ -32,7 +33,10 @@ test('editor, playback, synchronization and responsive canvas', { timeout: 60000
     }));
     function resetSnapshot() {
       snapshot = { robot_pose: { ...config.robot.pose }, robot_velocity: { ...config.robot.velocity },
-        simulation_step: 0, simulation_time: 0, stopped: false, update: null };
+        simulation_step: 0, simulation_time: 0, stopped: false, update: null,
+        navigation: { status: 'Idle', active_waypoint_index: 0, waypoint_count: 0, goal: null } };
+      routePath = [];
+      trajectory = [{ ...snapshot.robot_pose }];
     }
     await page.route('**/api/**', async route => {
       const endpoint = new URL(route.request().url()).pathname;
@@ -53,11 +57,27 @@ test('editor, playback, synchronization and responsive canvas', { timeout: 60000
         }
         if (shiftSnapshotAfterInit) {
           snapshot.robot_pose.x += 1;
+          trajectory[0] = { ...snapshot.robot_pose };
           shiftSnapshotAfterInit = false;
         }
         return reply({ ...config, sensors });
       }
       if (endpoint.endsWith('/state')) return reply(snapshot);
+      if (endpoint.endsWith('/path')) return reply({ navigation: snapshot.navigation, waypoints: routePath });
+      if (endpoint.endsWith('/trajectory')) {
+        const from = Number(new URL(route.request().url()).searchParams.get('from') || 0);
+        if (!Number.isInteger(from) || from < 0 || from > trajectory.length) return reply({ error: 'Invalid from' }, 400);
+        const poses = trajectory.slice(from, from + 500);
+        return reply({ from, next_index: from + poses.length, total_count: trajectory.length, poses });
+      }
+      if (endpoint.endsWith('/goal')) {
+        const goal = route.request().postDataJSON();
+        if (goal.x === 999) return reply({ error: 'Goal is unreachable' }, 422);
+        routePath = [{ x: snapshot.robot_pose.x, y: snapshot.robot_pose.y }, goal];
+        snapshot.navigation = { status: 'FollowingPath', active_waypoint_index: 0,
+          waypoint_count: routePath.length, goal };
+        return reply({ navigation: snapshot.navigation, waypoints: routePath });
+      }
       if (endpoint.endsWith('/reset')) { resetSnapshot(); return reply(snapshot); }
       if (endpoint.endsWith('/step')) {
         stepRequests++;
@@ -67,9 +87,18 @@ test('editor, playback, synchronization and responsive canvas', { timeout: 60000
         snapshot.simulation_step++;
         snapshot.simulation_time = snapshot.simulation_step * config.simulation.dt;
         snapshot.robot_pose.x += 0.1;
+        trajectory.push({ ...snapshot.robot_pose });
         snapshot.update = { step_accepted: true, stop_reason: 'None', raycast_results: sensors.map(s => ({
           sensor_id: s.id, object_detected: true, distance_to_object: 3, detection_type: 'OBJECTDETECTED',
         })) };
+        if (snapshot.navigation.status === 'FollowingPath') snapshot.navigation.active_waypoint_index = 1;
+        if (terminalNextStep) {
+          snapshot.navigation.status = terminalNextStep;
+          if (terminalNextStep === 'GoalReached') {
+            snapshot.navigation.active_waypoint_index = snapshot.navigation.waypoint_count;
+          }
+          terminalNextStep = null;
+        }
         inFlight--; return reply(snapshot);
       }
       throw new Error(`Unexpected endpoint ${endpoint}`);
@@ -99,8 +128,28 @@ test('editor, playback, synchronization and responsive canvas', { timeout: 60000
     assert.deepEqual(coordinates.robotColor, [226, 166, 94]);
     assert.deepEqual(coordinates.obstacleColor, [191, 112, 104]);
     await page.check('#show-sensors');
+    const goalRegion = () => page.evaluate(() => {
+      const point = worldToScreen({ x: -4, y: 0 });
+      const ratio = devicePixelRatio;
+      return Array.from(document.querySelector('#scene-canvas').getContext('2d').getImageData(
+        Math.round((point.x - 7) * ratio), Math.round((point.y - 7) * ratio),
+        15 * ratio, 15 * ratio).data);
+    });
+    const beforeRoute = await goalRegion();
+    await page.locator('#goal-x').fill('-4');
+    await page.locator('#goal-y').fill('0');
+    await page.click('#navigate');
+    await page.waitForFunction(() => document.querySelector('#navigation-status').textContent === 'W drodze');
+    assert.deepEqual(await page.evaluate(() => state.navigationPath.at(-1)), { x: -4, y: 0 });
+    assert.notDeepEqual(await goalRegion(), beforeRoute);
+    await page.locator('#goal-x').fill('999');
+    await page.click('#navigate');
+    await page.waitForFunction(() => document.querySelector('#message').textContent.includes('Goal is unreachable'));
+    assert.deepEqual(await page.evaluate(() => state.navigationPath.at(-1)), { x: -4, y: 0 });
     await page.click('#step');
     await page.waitForFunction(() => document.querySelector('#metric-step').textContent === '1');
+    assert.equal(await page.locator('#navigation-progress').innerText(), '2 z 2');
+    assert.equal(await page.evaluate(() => state.trajectory.length), 2);
     await page.selectOption('#pace', '100');
     await page.click('#start');
     await page.waitForFunction(() => Number(document.querySelector('#metric-step').textContent) >= 3);
@@ -108,11 +157,24 @@ test('editor, playback, synchronization and responsive canvas', { timeout: 60000
     await page.waitForFunction(() => !document.querySelector('#reset').disabled);
     const paused = stepRequests; await delay(300); assert.equal(stepRequests, paused);
     assert.equal(maxInFlight, 1);
+    for (let index = 0; index < 501; index++) {
+      trajectory.push({ ...snapshot.robot_pose, x: snapshot.robot_pose.x + (index + 1) * 0.001 });
+    }
+    snapshot.robot_pose = { ...trajectory.at(-1) };
+    snapshot.simulation_step += 501;
+    await page.click('#reconnect');
+    await page.waitForFunction(() => !document.querySelector('#reset').disabled);
+    assert.equal(await page.evaluate(() => state.trajectory.length), trajectory.length);
+    assert.deepEqual(await page.evaluate(() => state.navigationPath.at(-1)), { x: -4, y: 0 });
+    assert.equal(await page.locator('#goal-x').inputValue(), '-4');
     await page.click('#reset');
     await page.waitForFunction(() => document.querySelector('#metric-step').textContent === '0');
+    assert.deepEqual(await page.evaluate(() => state.navigationPath), []);
+    assert.equal(await page.locator('#navigation-status').innerText(), 'Brak celu');
     const x = page.locator('[data-path="robot.pose.x"]');
     await x.fill('');
     assert.equal(await page.locator('#add-obstacle').isDisabled(), true);
+    assert.equal(await page.locator('#navigate').isDisabled(), true);
     assert.equal(await page.locator('#reset').isDisabled(), false);
     await page.click('#reset');
     assert.equal(await x.inputValue(), '');
@@ -154,6 +216,26 @@ test('editor, playback, synchronization and responsive canvas', { timeout: 60000
     assert.equal(stepRequests, beforeTimeout + 1);
     hangStep = false;
     await page.click('#reconnect');
+    await page.waitForFunction(() => !document.querySelector('#step').disabled);
+    terminalNextStep = 'GoalReached';
+    const beforeGoal = stepRequests;
+    await page.click('#start');
+    await page.waitForFunction(() => document.querySelector('#run-state').textContent === 'Cel osiągnięty');
+    await delay(250);
+    assert.equal(stepRequests, beforeGoal + 1);
+    assert.equal(await page.locator('#start').isDisabled(), true);
+    assert.equal(await page.locator('#step').isDisabled(), true);
+    await page.click('#reset');
+    await page.waitForFunction(() => !document.querySelector('#step').disabled);
+    terminalNextStep = 'Failed';
+    const beforeFailure = stepRequests;
+    await page.click('#start');
+    await page.waitForFunction(() => document.querySelector('#run-state').textContent === 'Nawigacja nieudana');
+    await delay(250);
+    assert.equal(stepRequests, beforeFailure + 1);
+    assert.equal(await page.locator('#start').isDisabled(), true);
+    assert.equal(await page.locator('#step').isDisabled(), true);
+    await page.click('#reset');
     await page.waitForFunction(() => !document.querySelector('#step').disabled);
     await page.click('#zoom-in'); await page.click('#fit-scene');
     await page.uncheck('#show-sensors'); await page.check('#show-sensors');

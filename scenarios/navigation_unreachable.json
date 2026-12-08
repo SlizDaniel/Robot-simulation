@@ -1,0 +1,16 @@
+{
+  "environment": { "length": 20.0, "width": 20.0 },
+  "robot": {
+    "pose": { "x": -4.5, "y": 0.5, "theta": 0.0 },
+    "size": { "length": 0.2, "width": 0.2 },
+    "velocity": { "linear_velocity": 2.0, "angular_velocity": 0.0 }
+  },
+  "obstacles": [
+    {
+      "pose": { "x": 0.0, "y": 0.0, "theta": 0.0 },
+      "size": { "length": 1.0, "width": 20.0 }
+    }
+  ],
+  "simulation": { "dt": 0.1, "ray_count": 3 },
+  "controller": { "safe_distance": 5.0, "critical_distance": 2.0, "velocity_gain_critical": 0.2 }
+}

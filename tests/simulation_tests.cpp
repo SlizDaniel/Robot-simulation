@@ -200,6 +200,87 @@ namespace robot_simulation{
         EXPECT_EQ(simulation.getSimulationStep(), 0U);
     }
 
+    TEST(SimulationTests, StopsRobotWhenCurvedStepPassesThroughObstacle){
+        const Pose initial_pose{0.0, 0.0, 0.0};
+        const Rectangle robot_size{0.2, 0.2};
+        Robot robot(initial_pose, Velocity{pi / 2.0, pi / 2.0}, robot_size);
+        Environment environment(Rectangle{10.0, 10.0});
+        environment.addObstacle(Obstacle(Pose{0.7, 0.3, 0.0}, Rectangle{0.2, 0.2}));
+        Simulation simulation(1.0, robot, environment);
+
+        const Pose final_pose = robot.robotNextPose(1.0);
+        const Pose halfway_pose = robot.robotNextPose(0.5);
+        ASSERT_TRUE(environment.isRobotInside(robot));
+        ASSERT_TRUE(environment.isRobotInside(calculateRectangleCorners(final_pose, robot_size)));
+        ASSERT_FALSE(environment.collides(robot));
+        ASSERT_FALSE(environment.collides(
+            calculateRectangleCorners(final_pose, robot_size), final_pose));
+        ASSERT_TRUE(environment.collides(
+            calculateRectangleCorners(halfway_pose, robot_size), halfway_pose));
+
+        const SimulationUpdate update = simulation.update();
+
+        EXPECT_EQ(update.stop_reason, StopReason::ObstacleCollision);
+        EXPECT_FALSE(update.step_accepted);
+        EXPECT_NEAR(robot.getPose().x, initial_pose.x, tolerance);
+        EXPECT_NEAR(robot.getPose().y, initial_pose.y, tolerance);
+        EXPECT_NEAR(robot.getPose().theta, initial_pose.theta, tolerance);
+        ASSERT_EQ(robot.getTrajectory().size(), 1U);
+        EXPECT_EQ(simulation.getSimulationStep(), 0U);
+        EXPECT_DOUBLE_EQ(simulation.getSimulationTime(), 0.0);
+        EXPECT_DOUBLE_EQ(robot.getVelocity().linear_velocity, 0.0);
+        EXPECT_DOUBLE_EQ(robot.getVelocity().angular_velocity, 0.0);
+    }
+
+    TEST(SimulationTests, RejectsExcessiveCollisionSamplingWithoutChangingState){
+        const Pose initial_pose{0.0, 0.0, 0.0};
+        const Velocity initial_velocity{2000.0, 0.0};
+        Robot robot(initial_pose, initial_velocity, Rectangle{0.2, 0.2});
+        Environment environment(Rectangle{10.0, 10.0});
+        Simulation simulation(1.0, robot, environment);
+
+        EXPECT_THROW(simulation.update(), std::invalid_argument);
+        EXPECT_NEAR(robot.getPose().x, initial_pose.x, tolerance);
+        EXPECT_NEAR(robot.getPose().y, initial_pose.y, tolerance);
+        EXPECT_NEAR(robot.getPose().theta, initial_pose.theta, tolerance);
+        EXPECT_DOUBLE_EQ(robot.getVelocity().linear_velocity,
+            initial_velocity.linear_velocity);
+        EXPECT_DOUBLE_EQ(robot.getVelocity().angular_velocity,
+            initial_velocity.angular_velocity);
+        ASSERT_EQ(robot.getTrajectory().size(), 1U);
+        EXPECT_EQ(simulation.getSimulationStep(), 0U);
+        EXPECT_DOUBLE_EQ(simulation.getSimulationTime(), 0.0);
+    }
+
+    TEST(SimulationTests, RejectsOverflowingCollisionSamplingEstimate){
+        const double maximum = std::numeric_limits<double>::max();
+        Robot robot(Pose{}, Velocity{maximum, 0.0}, Rectangle{0.2, 0.2});
+        Environment environment(Rectangle{10.0, 10.0});
+        Simulation simulation(maximum, robot, environment);
+
+        EXPECT_THROW(simulation.update(), std::invalid_argument);
+        EXPECT_DOUBLE_EQ(robot.getPose().x, 0.0);
+        EXPECT_DOUBLE_EQ(robot.getVelocity().linear_velocity, maximum);
+        EXPECT_EQ(robot.getTrajectory().size(), 1U);
+        EXPECT_EQ(simulation.getSimulationStep(), 0U);
+    }
+
+    TEST(SimulationTests, UsesConfiguredCollisionSampleLimit){
+        Robot robot(Pose{}, Velocity{1.0, 0.0}, Rectangle{0.2, 0.2});
+        Environment environment(Rectangle{10.0, 10.0});
+        Simulation simulation(0.2, robot, environment);
+
+        EXPECT_THROW(simulation.update(0), std::invalid_argument);
+        EXPECT_THROW(simulation.update(1000001), std::invalid_argument);
+        EXPECT_THROW(simulation.update(1), std::invalid_argument);
+        EXPECT_DOUBLE_EQ(robot.getPose().x, 0.0);
+        EXPECT_EQ(simulation.getSimulationStep(), 0U);
+
+        EXPECT_TRUE(simulation.update(2).step_accepted);
+        EXPECT_NEAR(robot.getPose().x, 0.2, tolerance);
+        EXPECT_EQ(simulation.getSimulationStep(), 1U);
+    }
+
     TEST(SimulationTests, AcceptsFastStepWhenPathIsClear){
         Robot robot(Pose{-5.0, 0.0, 0.0}, Velocity{10.0, 0.0},
             Rectangle{2.0, 2.0});
