@@ -31,14 +31,14 @@ namespace robot_simulation{
         column_count_ = static_cast<std::size_t>(cells_per_side);
         size_ = environment_size_.length / static_cast<double>(column_count_);
         const double rows = environment_size_.width / size_;
-        const double rounded_rows = std::round(rows);
+        const double required_rows = std::ceil(rows);
         constexpr std::size_t max_cells = 1000000;
         if (!std::isfinite(size_) || size_ <= 0.0 || !std::isfinite(rows) ||
-            std::abs(rows - rounded_rows) > 1e-9 || rounded_rows < 1.0 ||
-            rounded_rows > static_cast<double>(max_cells / column_count_)){
-            throw std::invalid_argument("Selected number of columns cannot form a square grid");
+            required_rows < 1.0 ||
+            required_rows > static_cast<double>(max_cells / column_count_)){
+            throw std::invalid_argument("Selected number of columns cannot form a navigation grid");
         }
-        row_count_ = static_cast<std::size_t>(rounded_rows);
+        row_count_ = static_cast<std::size_t>(required_rows);
 
         const Rectangle robot_size = robot.getSize();
         const double robot_radius = std::hypot(robot_size.length / 2.0,
@@ -81,13 +81,22 @@ namespace robot_simulation{
         if (square_id.first >= column_count_ || square_id.second >= row_count_){
             throw std::out_of_range("Square ID outside occupancy grid");
         }
+        const double lower_y = -environment_size_.width / 2.0 + square_id.second * size_;
+        const double upper_y = std::min(lower_y + size_, environment_size_.width / 2.0);
         return {
             -environment_size_.length / 2.0 + (square_id.first + 0.5) * size_,
-            -environment_size_.width / 2.0 + (square_id.second + 0.5) * size_
+            lower_y + (upper_y - lower_y) / 2.0
         };
     }
 
     SquareId OccupancyGrid::getSquareId(const Point& point) const{
+        if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
+            point.x < -environment_size_.length / 2.0 ||
+            point.x >= environment_size_.length / 2.0 ||
+            point.y < -environment_size_.width / 2.0 ||
+            point.y >= environment_size_.width / 2.0){
+            throw std::out_of_range("Point outside occupancy grid");
+        }
         const double column = (point.x + environment_size_.length / 2.0) / size_;
         const double row = (point.y + environment_size_.width / 2.0) / size_;
         if (!std::isfinite(column) || !std::isfinite(row) || column < 0.0 ||

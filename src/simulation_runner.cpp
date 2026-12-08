@@ -20,6 +20,10 @@
 
 
 namespace robot_simulation{
+    namespace{
+        constexpr double goal_tolerance = 0.05;
+    }
+
     struct SimulationRunner::Session
     {
         Environment environment;
@@ -33,6 +37,8 @@ namespace robot_simulation{
         double grid_safety_margin = 0.0;
         std::vector<Point> navigation_path;
         std::size_t next_waypoint = 0;
+        std::size_t navigation_steps = 0;
+        std::size_t max_navigation_steps = 0;
         NavigationStatus navigation_status = NavigationStatus::Idle;
 
         bool stopped = false;
@@ -69,6 +75,15 @@ namespace robot_simulation{
         if (session_->stopped){
             throw std::logic_error("Session stopped! Reset required.");
         }
+        if (session_->navigation_status == NavigationStatus::GoalReached){
+            throw std::logic_error("Navigation goal reached; submit a new goal or reset.");
+        }
+        if (session_->navigation_status == NavigationStatus::Failed){
+            throw std::logic_error("Navigation step limit reached; submit a new goal or reset.");
+        }
+        const Velocity previous_velocity = session_->robot.getVelocity();
+        const std::size_t previous_waypoint = session_->next_waypoint;
+        const NavigationStatus previous_status = session_->navigation_status;
 
         if (session_->navigation_status == NavigationStatus::FollowingPath){
             const Pose pose = session_->robot.getPose();
@@ -98,9 +113,6 @@ namespace robot_simulation{
                 }
             }
         }
-        else if (session_->navigation_status == NavigationStatus::GoalReached){
-            session_->robot.stop();
-        }
         else{
             Velocity initial_velocity = config_.robot.velocity;
             session_->robot.setVelocity(initial_velocity.linear_velocity, initial_velocity.angular_velocity);
@@ -109,7 +121,16 @@ namespace robot_simulation{
             session_->robot.setVelocity(controller_velocity.linear_velocity,
                 controller_velocity.angular_velocity);
         }
-        SimulationUpdate update = session_->simulation->update();
+        SimulationUpdate update;
+        try{
+            update = session_->simulation->update();
+        } catch (const std::invalid_argument&){
+            session_->robot.setVelocity(previous_velocity.linear_velocity,
+                previous_velocity.angular_velocity);
+            session_->next_waypoint = previous_waypoint;
+            session_->navigation_status = previous_status;
+            throw;
+        }
         session_->last_update = update;
         if (!update.step_accepted){
             session_->stopped = true;
@@ -117,12 +138,16 @@ namespace robot_simulation{
                 session_->navigation_status = NavigationStatus::Blocked;
             }
         }
-        else if (session_->navigation_status == NavigationStatus::FollowingPath &&
-            session_->next_waypoint + 1 == session_->navigation_path.size()){
+        else if (session_->navigation_status == NavigationStatus::FollowingPath){
+            ++session_->navigation_steps;
             const Point goal = session_->navigation_path.back();
             const Pose pose = session_->robot.getPose();
-            if (std::hypot(goal.x - pose.x, goal.y - pose.y) <= 1e-8){
+            if (std::hypot(goal.x - pose.x, goal.y - pose.y) <= goal_tolerance){
                 session_->navigation_status = NavigationStatus::GoalReached;
+                session_->robot.stop();
+            }
+            else if (session_->navigation_steps >= session_->max_navigation_steps){
+                session_->navigation_status = NavigationStatus::Failed;
                 session_->robot.stop();
             }
         }
@@ -130,12 +155,15 @@ namespace robot_simulation{
     }
 
     std::vector<Point> SimulationRunner::navigateTo(const Point& goal, int cells_per_side,
-        double safety_margin){
+        double safety_margin, std::size_t max_steps){
         if (session_->stopped){
             throw std::logic_error("Session stopped! Reset required.");
         }
         if (config_.robot.velocity.linear_velocity == 0.0){
             throw std::invalid_argument("Navigation requires a nonzero configured linear speed");
+        }
+        if (max_steps == 0 || max_steps > 1000000){
+            throw std::invalid_argument("Navigation step limit must be between 1 and 1000000");
         }
         if (!session_->occupancy_grid || session_->grid_cells_per_side != cells_per_side ||
             session_->grid_safety_margin != safety_margin){
@@ -161,7 +189,9 @@ namespace robot_simulation{
         waypoints.push_back(goal);
         session_->navigation_path = std::move(waypoints);
         session_->next_waypoint = 0;
-        session_->navigation_status = std::hypot(goal.x - pose.x, goal.y - pose.y) <= 1e-8 ?
+        session_->navigation_steps = 0;
+        session_->max_navigation_steps = max_steps;
+        session_->navigation_status = std::hypot(goal.x - pose.x, goal.y - pose.y) <= goal_tolerance ?
             NavigationStatus::GoalReached : NavigationStatus::FollowingPath;
         if (session_->navigation_status == NavigationStatus::GoalReached){
             session_->robot.stop();
@@ -175,6 +205,10 @@ namespace robot_simulation{
 
     const std::vector<Point>& SimulationRunner::getNavigationPath() const{
         return session_->navigation_path;
+    }
+
+    const std::vector<Pose>& SimulationRunner::getTrajectory() const{
+        return session_->robot.getTrajectory();
     }
 
     std::size_t SimulationRunner::getActiveWaypointIndex() const{

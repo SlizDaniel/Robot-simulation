@@ -1,6 +1,7 @@
 #pragma once
 #include <robot_simulation/robot.hpp>
 #include <robot_simulation/environment.hpp>
+#include <cstddef>
 #include <vector>
 
 namespace robot_simulation{
@@ -35,7 +36,7 @@ namespace robot_simulation{
         public:
         Simulation(double dt, Robot& robot, Environment& environment, int sensor_ray_count = 1);
 
-        SimulationUpdate update();
+        SimulationUpdate update(std::size_t max_collision_samples = 10000);
 
         SimulationResult runSteps(std::size_t step_count);
 

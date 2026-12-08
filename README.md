@@ -31,7 +31,13 @@ Browser demo: start the server **from the repository root**, then open <http://1
 ./build/robot_simulator_server
 ```
 
-The browser UI lets you edit or import a scene, initialize it, step or start the simulation, and inspect sensor readings and the trajectory. The server holds one session in memory; restarting it clears that session. The UI can export a scene to JSON for later import. See [frontend/README.md](frontend/README.md) for UI details.
+The browser UI lets you edit or import a scene, initialize it, submit a navigation goal, step or start the simulation, and inspect the planned route, sensor readings, and recorded trajectory. The server holds one session in memory; restarting it clears that session. The UI can export a scene to JSON for later import. See [frontend/README.md](frontend/README.md) for UI details.
+
+### Navigation demonstration
+
+In the browser, import [`scenarios/navigation_detour.json`](scenarios/navigation_detour.json), select **Initialize**, enter goal `X = 4.5`, `Y = 0.5`, then select **Wyznacz trasę** and **Start**. The planned route bends around the obstacle; the trajectory shows the robot's actual movement and ends with `GoalReached` within 0.05 scene units of the goal.
+
+To see an unreachable goal, import [`scenarios/navigation_unreachable.json`](scenarios/navigation_unreachable.json) and initialize it. First plan a reachable goal at `(-3.5, 0.5)`, then request `(4.5, 0.5)`. The second request returns HTTP 422 and leaves the first route active.
 
 ### Run the browser demo with Docker
 
@@ -74,6 +80,22 @@ npm run test:e2e
 
 `npm test` checks the UI with controlled API responses; `npm run test:e2e` starts its own C++ server and exercises the real endpoints.
 
+**ASan/UBSan on Linux with GCC or Clang:** From the repository root, build separately and run the C++ and real-server browser tests with the instrumented binary:
+
+```bash
+cmake -S . -B build-sanitize -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
+  '-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer' \
+  '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined'
+cmake --build build-sanitize --parallel 2
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+  UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+  ctest --test-dir build-sanitize --output-on-failure
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+  UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+  ROBOT_SIMULATOR_SERVER_BINARY="$PWD/build-sanitize/robot_simulator_server" \
+  npm --prefix frontend run test:e2e
+```
+
 ## Simulation model
 
 - `Pose{x, y, theta}` gives an object's **center** and heading. Angles and angular velocities use radians.
@@ -92,7 +114,7 @@ Add all obstacles before constructing `Simulation`. The simulation constructor s
 
 For each robot collision check, the environment gathers obstacle IDs from cells covered by the robot and runs the existing SAT collision test on those candidates. The grid can reduce the number of SAT checks; it does not change what counts as a collision. Distance sensors still check obstacles independently of the grid. If an obstacle is added after grid construction, collision checks use the full obstacle list until a new simulation builds the grid again.
 
-The number of collision checks grows with the robot's linear and angular speed and the step duration. These are discrete checks: very brief contact between sampled poses can still be missed. The simulator does not calculate the time or point of contact. The obstacle avoidance controller reacts to sensor readings but does not plan a route.
+The number of sampled poses grows with the robot's linear and angular speed and the step duration. `Simulation::update()` allows 10,000 pose samples by default; C++ callers can pass a limit from 1 to 1,000,000. A step exceeding its limit, or whose sample count cannot be calculated safely, is rejected before movement rather than checked with fewer samples. These are discrete checks: very brief contact between sampled poses can still be missed. The simulator does not calculate the time or point of contact. The obstacle avoidance controller reacts to sensor readings but does not plan a route.
 
 Minimal library usage:
 
@@ -122,6 +144,8 @@ The server serves the browser UI and API on port 8080 by default:
 | `POST /api/simulation/init` | Create or replace the session from scene JSON |
 | `GET /api/simulation/config` | Current scene and attached sensor descriptions |
 | `GET /api/simulation/state` | Current simulation snapshot |
+| `GET /api/simulation/path` | Current navigation status and planned waypoints |
+| `GET /api/simulation/trajectory?from=0` | Recorded robot poses, in pages of up to 500 |
 | `POST /api/simulation/goal` | Plan and start navigation to a world-coordinate goal |
 | `POST /api/simulation/step` | Attempt one step |
 | `POST /api/simulation/reset` | Restore the initialized scene |
@@ -138,9 +162,19 @@ Submit a navigation goal after initialization:
 curl -H 'Content-Type: application/json' -d '{"x":-4.0,"y":0.0}' http://127.0.0.1:8080/api/simulation/goal
 ```
 
-The goal response contains `waypoints` (world-coordinate cell centers followed by the exact goal) and a `navigation` object. The `navigation` object also appears in `/init`, `/state`, `/step`, and `/reset` snapshots. It contains `status` (`Idle`, `FollowingPath`, `GoalReached`, or `Blocked`), zero-based `active_waypoint_index`, `waypoint_count`, and `goal` (`null` while idle). Call `/step` to move the robot; submitting a goal only plans the path. The endpoint uses 20 grid columns and zero safety margin. It returns 400 for malformed coordinates, 409 when the session is unavailable or stopped, and 422 when the goal or route is unsafe or unreachable.
+The goal response contains `waypoints` (world-coordinate cell centers followed by the exact goal) and a `navigation` object. The `navigation` object also appears in `/init`, `/state`, `/step`, and `/reset` snapshots. It contains `status` (`Idle`, `FollowingPath`, `GoalReached`, `Blocked`, or `Failed`), zero-based `active_waypoint_index`, `waypoint_count`, and `goal` (`null` while idle). `GoalReached` means the robot's center is within 0.05 scene length units of the goal; the robot stops there. `Failed` means the path did not reach its goal within the step limit. Call `/step` to move the robot; submitting a goal only plans the path. The endpoint uses 20 grid columns, zero safety margin, and a 10,000-step limit per goal. C++ callers can set a limit from 1 to 1,000,000 through `SimulationRunner::navigateTo()`. The endpoint returns 400 for malformed coordinates, 409 when the session is unavailable or stopped, and 422 when the goal or route is unsafe or unreachable.
 
-`/config`, `/state`, `/goal`, `/step`, and `/reset` return HTTP 409 until a scene is initialized. After a rejected step, `/step` returns 409 until reset or reinitialization. Sensor IDs in step results match the descriptions returned by `/config`. The server uses port 8080 by default; pass a port as its first argument to use another one.
+`GET /path` returns the same `navigation` and `waypoints` shape as `/goal`, using the current status and active route. Before a goal or after reset, `waypoints` is empty. A rejected goal leaves the active route unchanged.
+
+`GET /trajectory` returns `poses` (`x`, `y`, `theta`), `from`, `next_index`, and `total_count`. The initial pose is at index 0; each accepted step appends one pose. Pass `?from=<next_index>` to fetch the next page, stopping when `next_index == total_count`. Each response contains at most 500 poses; `from` defaults to 0 and may equal `total_count` for an empty page. Invalid or out-of-range indices return HTTP 400. Reset or reinitialization starts a new trajectory at the initial pose.
+
+The navigation grid clips its final row when a rectangular scene does not divide evenly by the cell width. It applies the same conservative clearance to that row. The separate `Environment` collision grid still requires scene dimensions divisible by its grid size.
+
+`/config`, `/state`, `/path`, `/trajectory`, `/goal`, `/step`, and `/reset` return HTTP 409 until a scene is initialized. After a rejected step, `/step` returns 409 until reset or reinitialization. Sensor IDs in step results match the descriptions returned by `/config`. The server uses port 8080 by default; pass a port as its first argument to use another one.
+
+After navigation reaches `GoalReached` or `Failed`, `/step` returns HTTP 409 without advancing time or trajectory. Submit another `/goal` to start a new route, or use `/reset` to restore the initial scene.
+
+If a step needs too many collision samples or its sample count cannot be calculated safely, `/step` returns HTTP 422 with an error message. The session remains available and the robot does not move.
 
 ## License
 

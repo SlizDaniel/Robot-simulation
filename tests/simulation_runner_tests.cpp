@@ -2,6 +2,7 @@
 #include <robot_simulation/simulation_runner.hpp>
 #include <robot_simulation/math_constants.hpp>
 
+#include <limits>
 #include <stdexcept>
 
 #include "helpers.hpp"
@@ -35,6 +36,8 @@ TEST(SimulationRunnerTests, StartsWithConfigurationState) {
     EXPECT_EQ(runner.getSimulationStep(), 0U);
     EXPECT_DOUBLE_EQ(runner.getSimulationTime(), 0.0);
     EXPECT_FALSE(runner.isStopped());
+    ASSERT_EQ(runner.getTrajectory().size(), 1U);
+    EXPECT_DOUBLE_EQ(runner.getTrajectory().front().x, config.robot.pose.x);
 }
 
 TEST(SimulationRunnerTests, ExposesConfigurationAsIndependentCopy) {
@@ -126,6 +129,8 @@ TEST(SimulationRunnerTests, AdvancesWithConfiguredVelocityAndReportsFrontSensors
     EXPECT_EQ(runner.getSimulationStep(), 1U);
     EXPECT_DOUBLE_EQ(runner.getSimulationTime(), 0.5);
     EXPECT_FALSE(runner.isStopped());
+    ASSERT_EQ(runner.getTrajectory().size(), 2U);
+    EXPECT_NEAR(runner.getTrajectory().back().x, runner.getRobotPose().x, tolerance);
 }
 
 TEST(SimulationRunnerTests, StopsAfterPredictedObstacleCollisionAndRejectsFurtherUpdates) {
@@ -142,7 +147,25 @@ TEST(SimulationRunnerTests, StopsAfterPredictedObstacleCollisionAndRejectsFurthe
     EXPECT_EQ(runner.getSimulationStep(), 0U);
     EXPECT_DOUBLE_EQ(runner.getRobotVelocity().linear_velocity, 0.0);
     EXPECT_DOUBLE_EQ(runner.getRobotVelocity().angular_velocity, 0.0);
+    EXPECT_EQ(runner.getTrajectory().size(), 1U);
     EXPECT_THROW(runner.update(), std::logic_error);
+}
+
+TEST(SimulationRunnerTests, RejectsExcessiveCollisionSamplingWithoutChangingSession) {
+    SceneConfig config = makeConfig();
+    config.robot.velocity.linear_velocity = 30000.0;
+    config.controller.safe_distance = 15.0;
+    config.obstacles.push_back({{10.0, 0.0, 0.0}, {2.0, 2.0}});
+    SimulationRunner runner(config);
+
+    EXPECT_THROW(runner.update(), std::invalid_argument);
+    EXPECT_DOUBLE_EQ(runner.getRobotPose().x, config.robot.pose.x);
+    EXPECT_DOUBLE_EQ(runner.getRobotVelocity().linear_velocity,
+        config.robot.velocity.linear_velocity);
+    EXPECT_EQ(runner.getSimulationStep(), 0U);
+    EXPECT_DOUBLE_EQ(runner.getSimulationTime(), 0.0);
+    EXPECT_FALSE(runner.isStopped());
+    EXPECT_FALSE(runner.getSimulationSnapshot().update.has_value());
 }
 
 TEST(SimulationRunnerTests, StopsBeforeLeavingEnvironment) {
@@ -175,6 +198,8 @@ TEST(SimulationRunnerTests, ResetRestoresInitialSessionAfterStop) {
     EXPECT_DOUBLE_EQ(runner.getSimulationTime(), 0.0);
     EXPECT_DOUBLE_EQ(runner.getRobotPose().x, config.robot.pose.x);
     EXPECT_DOUBLE_EQ(runner.getRobotVelocity().linear_velocity, config.robot.velocity.linear_velocity);
+    ASSERT_EQ(runner.getTrajectory().size(), 1U);
+    EXPECT_DOUBLE_EQ(runner.getTrajectory().front().x, config.robot.pose.x);
     const SimulationSnapshot snapshot = runner.getSimulationSnapshot();
     EXPECT_FALSE(snapshot.stopped);
     EXPECT_EQ(snapshot.simulation_step, 0U);
@@ -225,9 +250,114 @@ TEST(SimulationRunnerTests, NavigatesToGoalAndStops) {
     EXPECT_DOUBLE_EQ(runner.getRobotVelocity().linear_velocity, 0.0);
     EXPECT_DOUBLE_EQ(runner.getRobotVelocity().angular_velocity, 0.0);
 
+    const Pose completed_pose = runner.getRobotPose();
+    const std::size_t completed_step = runner.getSimulationStep();
+    const double completed_time = runner.getSimulationTime();
+    EXPECT_THROW(runner.update(), std::logic_error);
+    EXPECT_DOUBLE_EQ(runner.getRobotPose().x, completed_pose.x);
+    EXPECT_DOUBLE_EQ(runner.getRobotPose().y, completed_pose.y);
+    EXPECT_EQ(runner.getSimulationStep(), completed_step);
+    EXPECT_DOUBLE_EQ(runner.getSimulationTime(), completed_time);
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::GoalReached);
+
+    ASSERT_FALSE(runner.navigateTo({4.5, -3.5}, 20).empty());
+    for (int step = 0; step < 100 &&
+        runner.getNavigationStatus() == NavigationStatus::FollowingPath; ++step){
+        ASSERT_TRUE(runner.update().step_accepted);
+    }
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::GoalReached);
+    EXPECT_NEAR(runner.getRobotPose().x, 4.5, tolerance);
+
     runner.reset();
     EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::Idle);
     EXPECT_TRUE(runner.getNavigationPath().empty());
+}
+
+TEST(SimulationRunnerTests, GoalToleranceAppliesWhenGoalIsSubmitted) {
+    SceneConfig config = makeConfig();
+    config.environment_size = {20.0, 20.0};
+    config.robot.size = {0.2, 0.2};
+    config.robot.pose = {0.5, 0.5, 0.0};
+    config.dt = 0.1;
+
+    SimulationRunner within_tolerance(config);
+    within_tolerance.navigateTo({0.549, 0.5});
+    EXPECT_EQ(within_tolerance.getNavigationStatus(), NavigationStatus::GoalReached);
+    EXPECT_EQ(within_tolerance.getSimulationStep(), 0U);
+    EXPECT_DOUBLE_EQ(within_tolerance.getRobotPose().x, 0.5);
+
+    SimulationRunner outside_tolerance(config);
+    outside_tolerance.navigateTo({0.551, 0.5});
+    EXPECT_EQ(outside_tolerance.getNavigationStatus(), NavigationStatus::FollowingPath);
+}
+
+TEST(SimulationRunnerTests, GoalToleranceAppliesAfterStep) {
+    SceneConfig config = makeConfig();
+    config.environment_size = {20.0, 20.0};
+    config.robot.size = {0.2, 0.2};
+    config.robot.pose = {0.5, 0.5, 0.0};
+    config.dt = 0.1;
+
+    SimulationRunner within_tolerance(config);
+    within_tolerance.navigateTo({0.745, 0.5});
+    ASSERT_TRUE(within_tolerance.update().step_accepted);
+    EXPECT_EQ(within_tolerance.getNavigationStatus(), NavigationStatus::GoalReached);
+    EXPECT_NEAR(within_tolerance.getRobotPose().x, 0.7, tolerance);
+
+    SimulationRunner outside_tolerance(config);
+    outside_tolerance.navigateTo({0.755, 0.5});
+    ASSERT_TRUE(outside_tolerance.update().step_accepted);
+    EXPECT_EQ(outside_tolerance.getNavigationStatus(), NavigationStatus::FollowingPath);
+}
+
+TEST(SimulationRunnerTests, FailsAfterNavigationStepLimitAndResetsForNewGoal) {
+    SceneConfig config = makeConfig();
+    config.environment_size = {20.0, 20.0};
+    config.robot.size = {0.2, 0.2};
+    config.robot.pose = {-3.5, -3.5, 0.0};
+    config.robot.velocity.linear_velocity = std::numeric_limits<double>::min();
+    config.dt = 0.1;
+    SimulationRunner runner(config);
+
+    EXPECT_THROW(runner.navigateTo({-2.5, -3.5}, 20, 0.0, 0), std::invalid_argument);
+    runner.navigateTo({-2.5, -3.5}, 20, 0.0, 3);
+    for (int step = 0; step < 2; ++step){
+        ASSERT_TRUE(runner.update().step_accepted);
+        EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::FollowingPath);
+    }
+    ASSERT_TRUE(runner.update().step_accepted);
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::Failed);
+    EXPECT_DOUBLE_EQ(runner.getRobotPose().x, config.robot.pose.x);
+    EXPECT_DOUBLE_EQ(runner.getRobotVelocity().linear_velocity, 0.0);
+    EXPECT_EQ(runner.getSimulationStep(), 3U);
+    EXPECT_FALSE(runner.isStopped());
+    EXPECT_THROW(runner.update(), std::logic_error);
+    EXPECT_EQ(runner.getSimulationStep(), 3U);
+
+    runner.navigateTo({-2.5, -3.5}, 20, 0.0, 2);
+    ASSERT_TRUE(runner.update().step_accepted);
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::FollowingPath);
+    ASSERT_TRUE(runner.update().step_accepted);
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::Failed);
+
+    runner.reset();
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::Idle);
+}
+
+TEST(SimulationRunnerTests, ReachesGoalOnLastAllowedStep) {
+    SceneConfig config = makeConfig();
+    config.environment_size = {20.0, 20.0};
+    config.robot.size = {0.2, 0.2};
+    config.robot.pose = {-3.5, -3.5, 0.0};
+    config.dt = 0.1;
+    SimulationRunner runner(config);
+
+    runner.navigateTo({-2.5, -3.5}, 20, 0.0, 5);
+    for (int step = 0; step < 5; ++step){
+        ASSERT_TRUE(runner.update().step_accepted);
+    }
+    EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::GoalReached);
+    EXPECT_NEAR(runner.getRobotPose().x, -2.5, tolerance);
 }
 
 TEST(SimulationRunnerTests, NavigationRejectsUnsafeGoalWithoutReplacingPath) {

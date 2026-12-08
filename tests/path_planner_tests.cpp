@@ -17,6 +17,18 @@ namespace robot_simulation{
         EXPECT_EQ(planPath(grid, {4, 10}, {4, 10}), (std::vector<SquareId>{{4, 10}}));
     }
 
+    TEST(PathPlannerTests, PlansAcrossRectangularSceneWithPartialLastRow){
+        const Environment environment(Rectangle{10.0, 12.0});
+        const Robot robot(Pose{}, Velocity{}, Rectangle{0.2, 0.2});
+        const OccupancyGrid grid(environment, robot, 20);
+
+        const auto path = planPath(grid, {3, 8}, {16, 8});
+        ASSERT_EQ(path.size(), 14U);
+        for (std::size_t i = 0; i < path.size(); ++i){
+            EXPECT_EQ(path[i], (SquareId{3 + i, 8}));
+        }
+    }
+
     TEST(PathPlannerTests, DetoursAroundObstacleUsingFreeAdjacentCells){
         Environment environment(Rectangle{20.0, 20.0});
         environment.addObstacle(Obstacle(Pose{0.0, 0.0, 0.0}, Rectangle{1.0, 1.0}));

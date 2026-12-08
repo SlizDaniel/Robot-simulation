@@ -4,11 +4,12 @@
 #include <robot_simulation/simulation.hpp>
 #include <robot_simulation/simulation_snapshot.hpp>
 #include <robot_simulation/sensor_description.hpp>
+#include <cstddef>
 #include <memory>
 #include <vector>
 
 namespace robot_simulation {
-    enum class NavigationStatus{Idle, FollowingPath, GoalReached, Blocked};
+    enum class NavigationStatus{Idle, FollowingPath, GoalReached, Blocked, Failed};
 
     class SimulationRunner{
         public:
@@ -21,11 +22,13 @@ namespace robot_simulation {
         void reset();
 
         std::vector<Point> navigateTo(const Point& goal, int cells_per_side = 20,
-            double safety_margin = 0.0);
+            double safety_margin = 0.0, std::size_t max_steps = 10000);
 
         NavigationStatus getNavigationStatus() const;
 
         const std::vector<Point>& getNavigationPath() const;
+
+        const std::vector<Pose>& getTrajectory() const;
 
         std::size_t getActiveWaypointIndex() const;
 

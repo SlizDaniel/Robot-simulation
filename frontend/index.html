@@ -10,7 +10,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">◈</span><div><strong>Robot Simulator</strong><small>STUDIO SCENY · v0.5</small></div></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">◈</span><div><strong>Robot Simulator</strong><small>STUDIO SCENY · v0.6.0</small></div></div>
     <button id="reconnect" class="button button-quiet" type="button">Połącz / synchronizuj</button><div id="connection" class="connection" role="status"><span class="status-dot"></span>Łączenie z serwerem…</div>
   </header>
 
@@ -78,7 +78,7 @@
       <div class="canvas-shell"><canvas id="scene-canvas" aria-label="Widok środowiska, robota, przeszkód i czujników"></canvas>
         <div class="canvas-help">Przeciągnij obiekt · kółko: zoom · przeciągnij puste tło: przesuń widok</div>
       </div>
-      <div class="legend" aria-label="Legenda planszy"><span><i class="swatch robot-swatch"></i> Robot</span><span><i class="swatch obstacle-swatch"></i> Przeszkoda</span><span><i class="swatch sensor-swatch"></i> Czujnik</span><span><i class="swatch trail-swatch"></i> Trajektoria</span></div>
+      <div class="legend" aria-label="Legenda planszy"><span><i class="swatch robot-swatch"></i> Robot</span><span><i class="swatch obstacle-swatch"></i> Przeszkoda</span><span><i class="swatch sensor-swatch"></i> Czujnik</span><span><i class="swatch route-swatch"></i> Planowana trasa</span><span><i class="swatch trail-swatch"></i> Trajektoria</span></div>
 
       <div class="panel controls"><div class="controls-title"><div><p class="eyebrow">03 / STEROWANIE</p><h2>Symulacja</h2></div><span id="run-state" class="run-state">Nie zainicjowano</span></div>
         <div class="control-buttons">
@@ -87,6 +87,10 @@
           <button id="step" class="button button-quiet" type="button">↦ Step</button>
           <button id="reset" class="button button-quiet" type="button">↺ Reset</button>
         </div>
+        <form id="goal-form" class="goal-form">
+          <div class="goal-fields"><label>Cel X <input id="goal-x" type="number" step="any" placeholder="0.0" required></label><label>Cel Y <input id="goal-y" type="number" step="any" placeholder="0.0" required></label></div>
+          <button id="navigate" class="button button-quiet" type="submit">Wyznacz trasę</button>
+        </form>
         <label class="tempo">Tempo odtwarzania <select id="pace"><option value="700">Spokojne · 0,7 s</option><option value="350" selected>Normalne · 0,35 s</option><option value="100">Szybkie · 0,1 s</option></select></label>
         <p id="message" class="message" role="status" aria-live="polite">Połącz z serwerem i zainicjuj scenę.</p>
       </div>
@@ -95,9 +99,10 @@
     <aside class="panel telemetry" aria-labelledby="telemetry-heading"><div class="panel-heading"><div><p class="eyebrow">04 / TELEMETRIA</p><h2 id="telemetry-heading">Stan na żywo</h2></div></div>
       <p id="telemetry-context" class="hint">Dane aktywnej sesji</p><div class="metric-grid"><div class="metric"><span>Krok</span><strong id="metric-step">—</strong></div><div class="metric"><span>Czas</span><strong id="metric-time">—</strong><small>jedn. czasu</small></div></div>
       <div class="readout"><h3>Robot</h3><dl><div><dt>Pozycja</dt><dd id="metric-position">—</dd></div><div><dt>Kierunek</dt><dd id="metric-heading">—</dd></div><div><dt>Prędkość liniowa</dt><dd id="metric-linear">—</dd></div><div><dt>Prędkość kątowa</dt><dd id="metric-angular">—</dd></div></dl></div>
+      <div class="readout"><h3>Nawigacja</h3><dl><div><dt>Status</dt><dd id="navigation-status">Brak celu</dd></div><div><dt>Cel</dt><dd id="navigation-goal">—</dd></div><div><dt>Aktywny punkt</dt><dd id="navigation-progress">—</dd></div></dl></div>
       <div class="readout"><div class="readout-title"><h3>Czujniki</h3><small>zbiorczy pomiar</small></div><div id="sensor-list" class="sensor-list"><p class="muted">Dane pojawią się po inicjalizacji.</p></div></div>
       <div class="readout"><h3>Ostatni krok</h3><p id="stop-reason" class="event-text">Brak pomiaru.</p></div>
-      <p class="telemetry-note">Wycinki pokazują pełne pole widzenia i zasięg. Odległość jest najbliższym echem w całym wycinku; API nie podaje punktu trafienia. Ślad obejmuje do 5000 ostatnich pozycji z tej karty.</p>
+      <p class="telemetry-note">Wycinki pokazują pełne pole widzenia i zasięg. Odległość jest najbliższym echem w całym wycinku; API nie podaje punktu trafienia. Ślad pokazuje do 5000 ostatnich pozycji zapisanych przez serwer.</p>
     </aside>
   </main>
 </body>
