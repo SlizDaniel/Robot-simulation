@@ -92,6 +92,9 @@ This is also an educational project.
 - Do not implement additional features that were not requested.
 - When asked to implement something, provide a complete working solution rather
   than deliberately withholding code.
+- Do not write or modify Python code, including tests and scripts, unless the
+  user explicitly asks the AI to implement that specific Python task. Otherwise,
+  explain the Python work and leave its implementation to the user.
 
 ## Change Discipline
 
