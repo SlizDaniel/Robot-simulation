@@ -60,3 +60,11 @@ def fail_scene():
         Path("scenarios/out_of_environment.json").read_text()
     )
     return conf
+
+@pytest.fixture
+def detour_scene():
+    return json.loads(Path("scenarios/navigation_detour.json").read_text())
+
+@pytest.fixture
+def unreachable_scene():
+    return json.loads(Path("scenarios/navigation_unreachable.json").read_text())
