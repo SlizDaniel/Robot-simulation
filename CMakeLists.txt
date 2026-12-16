@@ -28,6 +28,8 @@ add_library(robot_simulator
     src/robot.cpp
     src/environment.cpp
     src/occupancy_grid.cpp
+    src/occupancy_mapper.cpp
+    src/observed_grid.cpp
     src/path_planner.cpp
     src/simulation.cpp
     src/geometry.cpp
@@ -78,6 +80,8 @@ add_executable(robot_simulator_tests
     tests/obstacle_tests.cpp
     tests/environment_tests.cpp
     tests/occupancy_grid_tests.cpp
+    tests/occupancy_mapper_tests.cpp
+    tests/observed_grid_tests.cpp
     tests/path_planner_tests.cpp
     tests/distance_sensor_tests.cpp
     tests/simulation_tests.cpp

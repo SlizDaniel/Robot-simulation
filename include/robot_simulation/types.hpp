@@ -29,6 +29,28 @@ namespace robot_simulation{
         double y{};
     };
 
+    enum class CellState{Unknown, Free, Occupied};
+
+    struct GridCell{
+        int column{};
+        int row{};
+
+        bool operator==(const GridCell& other) const{
+            return column == other.column && row == other.row;
+        }
+    };
+
+    enum class MeasurementStatus{Hit, NoHit, Invalid};
+
+    struct MappingMeasurement{
+        Pose sensor_pose{};
+        double min_range{};
+        double max_range{};
+        double distance{};
+        MeasurementStatus status = MeasurementStatus::Invalid;
+        std::size_t step{};
+    };
+
     using SquareId = std::pair<std::size_t, std::size_t>;
 
     using ObstacleId = std::size_t;
