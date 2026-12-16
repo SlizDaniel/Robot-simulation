@@ -3,6 +3,9 @@
 #include <robot_simulation/environment.hpp>
 #include <robot_simulation/math_constants.hpp>
 #include <robot_simulation/obstacle.hpp>
+#include <robot_simulation/occupancy_mapper.hpp>
+#include <robot_simulation/robot.hpp>
+#include <robot_simulation/simulation.hpp>
 #include <robot_simulation/types.hpp>
 #include <cmath>
 #include <limits>
@@ -467,6 +470,100 @@ namespace robot_simulation{
         const DistanceSensor sensor(0.0, 20.0, Pose{}, pi / 2.0);
 
         EXPECT_THROW(sensor.nearestObjectDetected(environment, 2, Pose{}), std::invalid_argument);
+    }
+
+    TEST(DistanceSensorTests, MappingReadingUsesCentralRayAndCurrentStep){
+        Robot robot(Pose{}, Velocity{}, Rectangle{1.0, 1.0});
+        const DistanceSensorID sensor_id = robot.addDistanceSensor(
+            DistanceSensor(0.0, 10.0, Pose{}, pi / 2.0));
+        Environment environment(Rectangle{40.0, 40.0});
+        environment.addObstacle(Obstacle(Pose{4.0, 4.0, 0.0}, Rectangle{2.0, 2.0}));
+        Simulation simulation(0.1, robot, environment, 3);
+
+        const MappingMeasurement first = simulation.getMappingMeasurement(sensor_id);
+        EXPECT_EQ(first.status, MeasurementStatus::NoHit);
+        EXPECT_DOUBLE_EQ(first.distance, 0.0);
+        EXPECT_EQ(first.step, 0U);
+        EXPECT_DOUBLE_EQ(first.sensor_pose.theta, 0.0);
+        EXPECT_EQ(simulation.getSimulationStep(), 0U);
+        EXPECT_THROW(simulation.getMappingMeasurement(sensor_id + 1), std::out_of_range);
+
+        const SimulationUpdate update = simulation.update();
+        ASSERT_TRUE(update.step_accepted);
+        ASSERT_EQ(update.raycast_results.size(), 1U);
+        EXPECT_TRUE(update.raycast_results[0].object_detected);
+        const MappingMeasurement second = simulation.getMappingMeasurement(sensor_id);
+        EXPECT_EQ(second.status, MeasurementStatus::NoHit);
+        EXPECT_EQ(second.step, 1U);
+    }
+
+    TEST(DistanceSensorTests, MappingReadingUsesMountedPoseAndRotatedObstacle){
+        Robot robot(Pose{1.0, -1.0, pi / 2.0}, Velocity{}, Rectangle{0.2, 0.2});
+        const DistanceSensorID sensor_id = robot.addDistanceSensor(
+            DistanceSensor(0.0, 10.0, Pose{1.0, 0.0, 0.0}, pi / 2.0));
+        Environment environment(Rectangle{40.0, 40.0});
+        environment.addObstacle(Obstacle(Pose{1.0, 4.0, pi / 4.0},
+            Rectangle{2.0, 2.0}));
+        Simulation simulation(0.1, robot, environment, 1);
+
+        const MappingMeasurement measurement = simulation.getMappingMeasurement(sensor_id);
+        EXPECT_EQ(measurement.status, MeasurementStatus::Hit);
+        EXPECT_NEAR(measurement.sensor_pose.x, 1.0, tolerance);
+        EXPECT_NEAR(measurement.sensor_pose.y, 0.0, tolerance);
+        EXPECT_NEAR(measurement.sensor_pose.theta, pi / 2.0, tolerance);
+        EXPECT_NEAR(measurement.distance, 4.0 - std::sqrt(2.0), tolerance);
+
+        ObservedGrid grid(0.5);
+        OccupancyMapper{}.integrate(grid, measurement);
+        EXPECT_EQ(grid.getCellState({2, 4}), CellState::Free);
+        EXPECT_EQ(grid.getCellState({2, 5}), CellState::Occupied);
+        EXPECT_EQ(grid.getCellState({2, 6}), CellState::Unknown);
+    }
+
+    TEST(DistanceSensorTests, MappingReadingTreatsEnvironmentWallAsHit){
+        Robot robot(Pose{}, Velocity{}, Rectangle{1.0, 1.0});
+        const DistanceSensorID sensor_id = robot.addDistanceSensor(
+            DistanceSensor(0.0, 10.0, Pose{}, pi / 2.0));
+        Environment environment(Rectangle{10.0, 10.0});
+        Simulation simulation(0.1, robot, environment);
+
+        const MappingMeasurement measurement = simulation.getMappingMeasurement(sensor_id);
+        EXPECT_EQ(measurement.status, MeasurementStatus::Hit);
+        EXPECT_NEAR(measurement.distance, 5.0, tolerance);
+
+        ObservedGrid grid(1.0);
+        OccupancyMapper{}.integrate(grid, measurement);
+        EXPECT_EQ(grid.getCellState({4, 0}), CellState::Free);
+        EXPECT_EQ(grid.getCellState({5, 0}), CellState::Occupied);
+    }
+
+    TEST(DistanceSensorTests, MappingReadingHidesBeyondRangeDistanceAndRejectsBlindZoneHit){
+        Robot robot(Pose{}, Velocity{}, Rectangle{0.2, 0.2});
+        const DistanceSensorID sensor_id = robot.addDistanceSensor(
+            DistanceSensor(0.0, 5.0, Pose{}, pi / 2.0));
+        const DistanceSensorID blind_sensor_id = robot.addDistanceSensor(
+            DistanceSensor(2.0, 10.0, Pose{}, pi / 2.0));
+        Environment environment(Rectangle{40.0, 40.0});
+        environment.addObstacle(Obstacle(Pose{1.0, 0.0, 0.0},
+            Rectangle{0.5, 0.5}));
+        Simulation simulation(0.1, robot, environment);
+
+        const MappingMeasurement blind = simulation.getMappingMeasurement(blind_sensor_id);
+        EXPECT_EQ(blind.status, MeasurementStatus::Invalid);
+        EXPECT_DOUBLE_EQ(blind.distance, 0.0);
+
+        Environment distant_environment(Rectangle{40.0, 40.0});
+        distant_environment.addObstacle(Obstacle(Pose{8.0, 0.0, 0.0},
+            Rectangle{1.0, 1.0}));
+        Simulation distant_simulation(0.1, robot, distant_environment);
+        const MappingMeasurement distant = distant_simulation.getMappingMeasurement(sensor_id);
+        EXPECT_EQ(distant.status, MeasurementStatus::NoHit);
+        EXPECT_DOUBLE_EQ(distant.distance, 0.0);
+
+        ObservedGrid grid(1.0);
+        OccupancyMapper{}.integrate(grid, distant);
+        EXPECT_EQ(grid.getCellState({4, 0}), CellState::Free);
+        EXPECT_EQ(grid.getCellState({5, 0}), CellState::Unknown);
     }
 
 }//namespace robot_simulation

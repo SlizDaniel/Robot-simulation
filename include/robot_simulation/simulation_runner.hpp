@@ -4,6 +4,7 @@
 #include <robot_simulation/simulation.hpp>
 #include <robot_simulation/simulation_snapshot.hpp>
 #include <robot_simulation/sensor_description.hpp>
+#include <robot_simulation/observed_grid.hpp>
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -20,6 +21,10 @@ namespace robot_simulation {
         SimulationUpdate update();
 
         void reset();
+
+        MappingMeasurement observe(double resolution);
+
+        const ObservedGrid& getObservedGrid() const;
 
         std::vector<Point> navigateTo(const Point& goal, int cells_per_side = 20,
             double safety_margin = 0.0, std::size_t max_steps = 10000);

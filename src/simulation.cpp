@@ -29,6 +29,38 @@ namespace robot_simulation{
         return results;
     }
 
+    MappingMeasurement Simulation::getMappingMeasurement(DistanceSensorID sensor_id) const{
+        const DistanceSensor& sensor = robot_.getDistanceSensors().at(sensor_id);
+        const Pose robot_pose = robot_.getPose();
+        MappingMeasurement measurement{
+            sensor.getWorldPose(robot_pose),
+            sensor.getSensorMinDistance(),
+            sensor.getSensorMaxDistance(),
+            0.0,
+            MeasurementStatus::Invalid,
+            simulation_step_
+        };
+        const RaycastResult result = sensor.nearestObjectDetected(
+            environment_, 1, robot_pose);
+        if (result.object_detected &&
+            result.detection_type == DetectionType::OBJECTDETECTED &&
+            std::isfinite(result.distance_to_object) &&
+            result.distance_to_object >= measurement.min_range &&
+            result.distance_to_object <= measurement.max_range){
+            measurement.distance = result.distance_to_object;
+            measurement.status = MeasurementStatus::Hit;
+        }
+        else if (!result.object_detected && measurement.min_range == 0.0 &&
+            ((result.detection_type == DetectionType::OBJECTOUTOFRANGE &&
+                std::isfinite(result.distance_to_object) &&
+                result.distance_to_object > measurement.max_range) ||
+            (result.detection_type == DetectionType::NOOBJECTDETECTED &&
+                std::isinf(result.distance_to_object)))){
+            measurement.status = MeasurementStatus::NoHit;
+        }
+        return measurement;
+    }
+
     SimulationUpdate Simulation::update(std::size_t max_collision_samples){
         if (max_collision_samples == 0 || max_collision_samples > 1000000){
             throw std::invalid_argument("Maximum collision samples must be between 1 and 1000000");

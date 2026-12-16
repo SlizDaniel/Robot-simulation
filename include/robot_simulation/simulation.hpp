@@ -40,6 +40,8 @@ namespace robot_simulation{
 
         SimulationResult runSteps(std::size_t step_count);
 
+        MappingMeasurement getMappingMeasurement(DistanceSensorID sensor_id) const;
+
         std::size_t getSimulationStep() const {return simulation_step_;}
 
         double getSimulationTime() const {return static_cast<double>(simulation_step_) * step_time_;}

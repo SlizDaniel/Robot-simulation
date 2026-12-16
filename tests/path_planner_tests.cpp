@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <robot_simulation/path_planner.hpp>
 #include <robot_simulation/obstacle.hpp>
+#include <robot_simulation/observed_grid.hpp>
 #include <cmath>
 
 namespace robot_simulation{
@@ -58,5 +59,46 @@ namespace robot_simulation{
         EXPECT_TRUE(planPath(grid, {4, 10}, {15, 10}).empty());
         EXPECT_THROW(planPath(grid, {10, 10}, {15, 10}), std::invalid_argument);
         EXPECT_THROW(planPath(grid, {20, 10}, {15, 10}), std::out_of_range);
+    }
+
+    TEST(PathPlannerTests, PlansOnObservedSnapshotAndRejectsUnsafeCells){
+        ObservedGrid observed(1.0);
+        observed.expandToInclude({-4, -4}, {4, 4});
+        for (int row = -4; row <= 4; ++row){
+            for (int column = -4; column <= 4; ++column){
+                observed.setCellState({column, row}, CellState::Free);
+            }
+        }
+        observed.setCellState({0, 0}, CellState::Occupied);
+
+        const Rectangle robot_size{0.1, 0.1};
+        const OccupancyGrid grid = OccupancyGrid::fromObservedGrid(observed, robot_size);
+        const SquareId start = grid.getSquareId(observed.getCellCentre({-2, 0}));
+        const SquareId goal = grid.getSquareId(observed.getCellCentre({2, 0}));
+        const std::vector<SquareId> path = planPath(grid, start, goal);
+
+        ASSERT_GT(path.size(), 5U);
+        EXPECT_EQ(path.front(), start);
+        EXPECT_EQ(path.back(), goal);
+        for (std::size_t i = 0; i < path.size(); ++i){
+            EXPECT_FALSE(grid.isOccupied(path[i]));
+            if (i > 0){
+                const int dx = static_cast<int>(path[i].first) -
+                    static_cast<int>(path[i - 1].first);
+                const int dy = static_cast<int>(path[i].second) -
+                    static_cast<int>(path[i - 1].second);
+                EXPECT_EQ(std::abs(dx) + std::abs(dy), 1);
+            }
+        }
+        EXPECT_EQ(planPath(grid, start, start), (std::vector<SquareId>{start}));
+        EXPECT_THROW(planPath(grid, start, {4, 4}), std::invalid_argument);
+        EXPECT_THROW(planPath(grid, {9, 4}, goal), std::out_of_range);
+
+        for (int row = -4; row <= 4; ++row){
+            observed.setCellState({0, row}, CellState::Unknown);
+        }
+        const OccupancyGrid disconnected = OccupancyGrid::fromObservedGrid(
+            observed, robot_size);
+        EXPECT_TRUE(planPath(disconnected, start, goal).empty());
     }
 }

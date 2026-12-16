@@ -81,6 +81,61 @@ TEST(SimulationRunnerTests, DescribesMountedSensorsInMeasurementOrder) {
     }
 }
 
+TEST(SimulationRunnerTests, ObservesFrontBeamAndSeedsSafeFootprint){
+    SceneConfig config = makeConfig();
+    config.environment_size = {20.0, 20.0};
+    config.obstacles.push_back({{5.0, 0.0, 0.0}, {2.0, 2.0}});
+    SimulationRunner runner(config);
+    EXPECT_THROW(runner.getObservedGrid(), std::logic_error);
+
+    const MappingMeasurement measurement = runner.observe(0.5);
+    const ObservedGrid& grid = runner.getObservedGrid();
+
+    EXPECT_EQ(measurement.status, MeasurementStatus::Hit);
+    EXPECT_EQ(measurement.step, 0U);
+    EXPECT_NEAR(measurement.distance, 4.0, tolerance);
+    EXPECT_EQ(grid.getCellState({-1, -1}), CellState::Free);
+    EXPECT_EQ(grid.getCellState({-3, -1}), CellState::Unknown);
+    EXPECT_EQ(grid.getCellState({7, 0}), CellState::Free);
+    EXPECT_EQ(grid.getCellState({8, 0}), CellState::Occupied);
+    EXPECT_EQ(grid.getCellState({9, 0}), CellState::Unknown);
+    EXPECT_EQ(runner.getSimulationStep(), 0U);
+
+    const std::size_t revision = grid.getRevision();
+    runner.observe(0.5);
+    EXPECT_EQ(runner.getObservedGrid().getRevision(), revision);
+    EXPECT_THROW(runner.observe(1.0), std::invalid_argument);
+    EXPECT_EQ(runner.getObservedGrid().getRevision(), revision);
+
+    runner.reset();
+    EXPECT_THROW(runner.getObservedGrid(), std::logic_error);
+}
+
+TEST(SimulationRunnerTests, ObservesCurrentPoseAfterAnAcceptedStep){
+    SceneConfig config = makeConfig();
+    config.obstacles.push_back({{6.0, 0.0, 0.0}, {2.0, 2.0}});
+    SimulationRunner runner(config);
+
+    const MappingMeasurement first = runner.observe(0.5);
+    ASSERT_TRUE(runner.update().step_accepted);
+    const MappingMeasurement second = runner.observe(0.5);
+
+    EXPECT_EQ(first.step, 0U);
+    EXPECT_EQ(second.step, 1U);
+    EXPECT_NEAR(first.sensor_pose.x, 0.0, tolerance);
+    EXPECT_NEAR(second.sensor_pose.x, runner.getRobotPose().x, tolerance);
+    EXPECT_NEAR(second.distance, 5.0 - runner.getRobotPose().x, tolerance);
+    EXPECT_EQ(runner.getObservedGrid().getCellState({10, 0}), CellState::Occupied);
+}
+
+TEST(SimulationRunnerTests, RejectedMapAllocationLeavesObservedStateUninitialized){
+    SimulationRunner runner(makeConfig());
+
+    EXPECT_THROW(runner.observe(0.000001), std::length_error);
+    EXPECT_THROW(runner.getObservedGrid(), std::logic_error);
+    EXPECT_EQ(runner.getSimulationStep(), 0U);
+}
+
 TEST(SimulationRunnerTests, SnapshotCanBeSerializedBeforeFirstStep) {
     const SceneConfig config = makeConfig();
     const SimulationRunner runner(config);

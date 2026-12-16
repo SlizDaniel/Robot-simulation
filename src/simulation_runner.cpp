@@ -11,6 +11,7 @@
 #include <robot_simulation/obstacle.hpp>
 #include <robot_simulation/math_constants.hpp>
 #include <robot_simulation/occupancy_grid.hpp>
+#include <robot_simulation/occupancy_mapper.hpp>
 #include <robot_simulation/path_planner.hpp>
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,7 @@ namespace robot_simulation{
         std::unique_ptr <Controller> controller;
         std::optional<SimulationUpdate> last_update;
         std::optional<OccupancyGrid> occupancy_grid;
+        std::optional<ObservedGrid> observed_grid;
         int grid_cells_per_side = 0;
         double grid_safety_margin = 0.0;
         std::vector<Point> navigation_path;
@@ -70,6 +72,37 @@ namespace robot_simulation{
             config_(config){}
 
     SimulationRunner::~SimulationRunner() = default;
+
+    MappingMeasurement SimulationRunner::observe(double resolution){
+        if (session_->stopped){
+            throw std::logic_error("Session stopped! Reset required.");
+        }
+        if (session_->observed_grid &&
+            session_->observed_grid->getResolution() != resolution){
+            throw std::invalid_argument("Observed grid resolution cannot change");
+        }
+        const OccupancyMapper mapper;
+        const MappingMeasurement measurement = session_->simulation->getMappingMeasurement(
+            session_->front_sensors.front_sensor.id);
+        if (!session_->observed_grid){
+            ObservedGrid grid(resolution);
+            mapper.seedKnownSafeFootprint(grid, session_->robot.getPose(),
+                session_->robot.getSize());
+            mapper.integrate(grid, measurement);
+            session_->observed_grid = std::move(grid);
+        }
+        else{
+            mapper.integrate(*session_->observed_grid, measurement);
+        }
+        return measurement;
+    }
+
+    const ObservedGrid& SimulationRunner::getObservedGrid() const{
+        if (!session_->observed_grid){
+            throw std::logic_error("No observed grid yet");
+        }
+        return *session_->observed_grid;
+    }
 
     SimulationUpdate SimulationRunner::update(){
         if (session_->stopped){
