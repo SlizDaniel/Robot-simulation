@@ -23,6 +23,8 @@
 namespace robot_simulation{
     namespace{
         constexpr double goal_tolerance = 0.05;
+        constexpr double max_manual_linear_speed = 5.0;
+        constexpr double max_manual_angular_speed = 2.0 * pi;
     }
 
     struct SimulationRunner::Session
@@ -42,6 +44,8 @@ namespace robot_simulation{
         std::size_t navigation_steps = 0;
         std::size_t max_navigation_steps = 0;
         NavigationStatus navigation_status = NavigationStatus::Idle;
+        ControlMode control_mode = ControlMode::Reactive;
+        Velocity manual_velocity{};
 
         bool stopped = false;
 
@@ -65,6 +69,14 @@ namespace robot_simulation{
             simulation = std::make_unique <Simulation> (config.dt, robot, environment, 
                                                         config.ray_count);
         }
+
+        void clearNavigation(){
+            navigation_status = NavigationStatus::Idle;
+            navigation_path.clear();
+            next_waypoint = 0;
+            navigation_steps = 0;
+            max_navigation_steps = 0;
+        }
     };
 
     SimulationRunner::SimulationRunner(const SceneConfig& config):
@@ -72,6 +84,38 @@ namespace robot_simulation{
             config_(config){}
 
     SimulationRunner::~SimulationRunner() = default;
+
+    ControlMode SimulationRunner::getControlMode() const{
+        return session_->control_mode;
+    }
+
+    void SimulationRunner::setManualVelocity(Velocity velocity){
+        if (session_->stopped){
+            throw std::logic_error("Session stopped! Reset required.");
+        }
+        if (session_->control_mode == ControlMode::Navigation){
+            throw std::logic_error("Manual velocity requires cancelling active navigation first");
+        }
+        if (!std::isfinite(velocity.linear_velocity) ||
+            !std::isfinite(velocity.angular_velocity)){
+            throw std::invalid_argument("Manual velocities must be finite");
+        }
+        if (std::abs(velocity.linear_velocity) > max_manual_linear_speed ||
+            std::abs(velocity.angular_velocity) > max_manual_angular_speed){
+            throw std::invalid_argument("Manual velocity exceeds 5 scene units/s or 2*pi rad/s");
+        }
+
+        session_->clearNavigation();
+        session_->manual_velocity = velocity;
+        session_->control_mode = ControlMode::Manual;
+    }
+
+    void SimulationRunner::stop(){
+        session_->robot.stop();
+        session_->manual_velocity = {};
+        session_->clearNavigation();
+        session_->control_mode = ControlMode::Idle;
+    }
 
     MappingMeasurement SimulationRunner::observe(double resolution){
         if (session_->stopped){
@@ -118,7 +162,7 @@ namespace robot_simulation{
         const std::size_t previous_waypoint = session_->next_waypoint;
         const NavigationStatus previous_status = session_->navigation_status;
 
-        if (session_->navigation_status == NavigationStatus::FollowingPath){
+        if (session_->control_mode == ControlMode::Navigation){
             const Pose pose = session_->robot.getPose();
             while (session_->next_waypoint < session_->navigation_path.size()){
                 const Point waypoint = session_->navigation_path[session_->next_waypoint];
@@ -146,13 +190,20 @@ namespace robot_simulation{
                 }
             }
         }
-        else{
+        else if (session_->control_mode == ControlMode::Reactive){
             Velocity initial_velocity = config_.robot.velocity;
             session_->robot.setVelocity(initial_velocity.linear_velocity, initial_velocity.angular_velocity);
             Velocity controller_velocity = session_->controller->calculateVelocity(session_->robot,
                 session_->environment, config_.ray_count, session_->front_sensors);
             session_->robot.setVelocity(controller_velocity.linear_velocity,
                 controller_velocity.angular_velocity);
+        }
+        else if (session_->control_mode == ControlMode::Manual){
+            const Velocity& command = session_->manual_velocity;
+            session_->robot.setVelocity(command.linear_velocity, command.angular_velocity);
+        }
+        else if (session_->control_mode == ControlMode::Idle){
+            session_->robot.stop();
         }
         SimulationUpdate update;
         try{
@@ -183,6 +234,11 @@ namespace robot_simulation{
                 session_->navigation_status = NavigationStatus::Failed;
                 session_->robot.stop();
             }
+        }
+        if (!update.step_accepted ||
+            (session_->control_mode == ControlMode::Navigation &&
+                session_->navigation_status != NavigationStatus::FollowingPath)){
+            session_->control_mode = ControlMode::Idle;
         }
         return update;
     }
@@ -226,6 +282,8 @@ namespace robot_simulation{
         session_->max_navigation_steps = max_steps;
         session_->navigation_status = std::hypot(goal.x - pose.x, goal.y - pose.y) <= goal_tolerance ?
             NavigationStatus::GoalReached : NavigationStatus::FollowingPath;
+        session_->control_mode = session_->navigation_status == NavigationStatus::FollowingPath ?
+            ControlMode::Navigation : ControlMode::Idle;
         if (session_->navigation_status == NavigationStatus::GoalReached){
             session_->robot.stop();
         }

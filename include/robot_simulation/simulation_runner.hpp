@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace robot_simulation {
+    enum class ControlMode{Reactive, Manual, Navigation, Idle};
     enum class NavigationStatus{Idle, FollowingPath, GoalReached, Blocked, Failed};
 
     class SimulationRunner{
@@ -21,6 +22,12 @@ namespace robot_simulation {
         SimulationUpdate update();
 
         void reset();
+
+        ControlMode getControlMode() const;
+
+        void setManualVelocity(Velocity velocity);
+
+        void stop();
 
         MappingMeasurement observe(double resolution);
 
