@@ -95,6 +95,12 @@ namespace robot_simulation{
             long double traveled = 0.0L;
 
             while (true){
+                if (cell.column == endpoint.column){
+                    next_x = infinity;
+                }
+                if (cell.row == endpoint.row){
+                    next_y = infinity;
+                }
                 const long double next = std::min(next_x, next_y);
                 if (next > traveled &&
                     (measurement.status == MeasurementStatus::NoHit ||
