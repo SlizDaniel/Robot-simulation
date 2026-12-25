@@ -129,6 +129,67 @@ TEST(SimulationRunnerTests, ObservesCurrentPoseAfterAnAcceptedStep){
     EXPECT_EQ(runner.getObservedGrid().getCellState({10, 0}), CellState::Occupied);
 }
 
+TEST(SimulationRunnerTests, AcceptedManualStepSeedsTheNewFootprint){
+    SimulationRunner runner(makeConfig());
+    runner.observe(0.5);
+    ASSERT_EQ(runner.getObservedGrid().getCellState({-3, -1}), CellState::Unknown);
+
+    runner.setManualVelocity({-1.0, 0.0});
+    ASSERT_TRUE(runner.update().step_accepted);
+
+    EXPECT_EQ(runner.getObservedGrid().getCellState({-3, -1}), CellState::Free);
+    EXPECT_EQ(runner.getObservedGrid().getCellState({-3, 1}), CellState::Free);
+    EXPECT_EQ(runner.getObservedGrid().getCellState({-4, -1}), CellState::Unknown);
+}
+
+TEST(SimulationRunnerTests, AcceptedReactiveStepSeedsTheNewFootprint){
+    SimulationRunner runner(makeConfig());
+    runner.observe(0.5);
+    ASSERT_EQ(runner.getObservedGrid().getCellState({3, 1}), CellState::Unknown);
+
+    ASSERT_TRUE(runner.update().step_accepted);
+
+    EXPECT_EQ(runner.getObservedGrid().getCellState({3, 1}), CellState::Free);
+}
+
+TEST(SimulationRunnerTests, RejectedStepDoesNotSeedTheAttemptedFootprint){
+    SceneConfig config = makeConfig();
+    config.obstacles.push_back({{-2.25, 0.0, 0.0}, {2.0, 2.0}});
+    SimulationRunner runner(config);
+    runner.observe(0.5);
+    const std::size_t revision = runner.getObservedGrid().getRevision();
+
+    runner.setManualVelocity({-1.0, 0.0});
+    ASSERT_FALSE(runner.update().step_accepted);
+
+    EXPECT_EQ(runner.getObservedGrid().getRevision(), revision);
+    EXPECT_EQ(runner.getObservedGrid().getCellState({-3, -1}), CellState::Unknown);
+}
+
+TEST(SimulationRunnerTests, AcceptedStepDoesNotCreateAnObservedMap){
+    SimulationRunner runner(makeConfig());
+
+    ASSERT_TRUE(runner.update().step_accepted);
+
+    EXPECT_THROW(runner.getObservedGrid(), std::logic_error);
+}
+
+TEST(SimulationRunnerTests, FootprintBeyondTheCellLimitKeepsTheStepAndTheMap){
+    SimulationRunner runner(makeConfig());
+    runner.observe(0.0065);
+    const std::size_t revision = runner.getObservedGrid().getRevision();
+    const std::size_t columns = runner.getObservedGrid().getColumnCount();
+
+    runner.setManualVelocity({-1.0, 0.0});
+    SimulationUpdate update{};
+    ASSERT_NO_THROW(update = runner.update());
+
+    EXPECT_TRUE(update.step_accepted);
+    EXPECT_NEAR(runner.getRobotPose().x, -0.5, tolerance);
+    EXPECT_EQ(runner.getObservedGrid().getRevision(), revision);
+    EXPECT_EQ(runner.getObservedGrid().getColumnCount(), columns);
+}
+
 TEST(SimulationRunnerTests, RejectedMapAllocationLeavesObservedStateUninitialized){
     SimulationRunner runner(makeConfig());
 
