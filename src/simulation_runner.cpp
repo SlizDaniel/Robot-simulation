@@ -235,6 +235,20 @@ namespace robot_simulation{
                 session_->robot.stop();
             }
         }
+        if(update.step_accepted){
+            OccupancyMapper mapper;
+            if(session_->observed_grid){
+                try{
+                    mapper.seedKnownSafeFootprint(*session_->observed_grid,
+                                                  session_->robot.getPose(),
+                                                  session_->robot.getSize());
+                }
+                catch(const std::length_error&){
+
+                }
+            }
+        }
+
         if (!update.step_accepted ||
             (session_->control_mode == ControlMode::Navigation &&
                 session_->navigation_status != NavigationStatus::FollowingPath)){

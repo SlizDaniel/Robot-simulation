@@ -262,5 +262,11 @@ namespace robot_simulation{
             Rectangle{2.0, 2.0});
         EXPECT_EQ(rotated.getCellState({0, 0}), CellState::Free);
         EXPECT_EQ(rotated.getCellState({2, 2}), CellState::Unknown);
+
+        ObservedGrid occupied(0.5, Point{-0.25, -0.25});
+        occupied.setCellState({0, 0}, CellState::Occupied);
+        mapper.seedKnownSafeFootprint(occupied, Pose{}, Rectangle{2.0, 2.0});
+        EXPECT_EQ(occupied.getCellState({0, 0}), CellState::Occupied);
+        EXPECT_EQ(occupied.getCellState({1, 1}), CellState::Free);
     }
 }
