@@ -2,6 +2,7 @@
 #include <robot_simulation/types.hpp>
 #include <robot_simulation/simulation_snapshot.hpp>
 #include <robot_simulation/sensor_description.hpp>
+#include <robot_simulation/distance_sensors_front_setup.hpp>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -36,6 +37,7 @@ struct SceneConfig {
     int ray_count;
 
     ControllerConfig controller;
+    std::vector<Pose> sensor_mounts = defaultSensorMounts();
 };
 
 SceneConfig parseJsonToSimulationConfiguration (const json& json_data);

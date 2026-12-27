@@ -23,7 +23,7 @@ Terminal demo:
 ./build/robot_simulator_app
 ```
 
-It runs a fixed scene with three front distance sensors and the obstacle avoidance controller, printing each step and sensor reading. It takes no command line arguments.
+It runs a fixed scene with three ultrasonic distance sensors and the obstacle avoidance controller, printing each step and sensor reading. It takes no command line arguments.
 
 Browser demo: start the server **from the repository root**, then open <http://127.0.0.1:8080/>.
 
@@ -133,6 +133,58 @@ SimulationUpdate result = simulation.update();
 `Simulation` holds references to the robot and environment, so both must outlive it.
 
 Public headers are in `include/robot_simulation/`, implementations in `src/`, C++ tests in `tests/`, and API tests in `tests/api/`. Example scene JSON is in [`scenarios/defaul.json`](scenarios/defaul.json) (the filename is spelled `defaul` in this repository).
+
+## Sensing and mapping assumptions
+
+### World and robot
+
+- One length unit is **one meter**. The sensor range is fixed in that unit, so use meters in scenes that rely on sensing.
+- The world is flat and static. Obstacles and the environment boundary both reflect sound.
+- The robot knows its exact pose, and moves and turns exactly as commanded. There is no odometry error.
+
+### Sensors
+
+The sensors model an HC-SR04 ultrasonic sensor: a 15 degree cone with a range of 0.02 to 4 m. A reading gives the distance to the nearest echo, **not its direction within the cone**. A reading used for mapping casts 15 rays across the cone and returns one of:
+
+| Status | Meaning |
+|---|---|
+| `Hit` | something echoed within range |
+| `NoHit` | nothing within 4 m |
+| `Invalid` | no usable reading, for example an object closer than 0.02 m; the map is not changed |
+
+`SceneConfig::sensor_mounts` lists the sensor poses relative to the robot's center, by default at +45, 0 and -45 degrees. Any number from one up works. It is set from C++; scene JSON files always use the default.
+
+### Observed map
+
+The observed map is what the robot has discovered, as opposed to the true scene. Each cell is `Unknown`, `Free` or `Occupied`.
+
+- Every reading changes a score in the cells it covers. Cells in the cone closer than the echo count as free (-1). Cells near the arc at the echo distance count as possibly occupied (+2), because the object can be anywhere along it.
+- A cell is `Occupied` while its score is above zero and `Free` otherwise. Scores are limited to ±10, and later readings from other headings can correct a wrong guess.
+- Once a map exists, unknown cells fully under the robot are marked free with full confidence after every accepted step.
+- A map holds at most 1,000,000 cells.
+
+### Scanning and driving
+
+| Activity | Behaviour |
+|---|---|
+| `observe(resolution)` | one reading from the sensor mounted closest to straight ahead, without moving |
+| `startScan()` | turns one full circle on the spot, reading that sensor every 5 degrees (72 readings) at π/3 rad/s, with 0.1 m cells |
+| Manual velocity | drives without reading the sensors; only the floor under the robot is added to the map |
+| Reactive mode (default) | slows or turns on live readings, using the scene's `ray_count` rays per sensor; does not use the map |
+| Navigation | A* on a grid built from the **true** obstacle geometry; does not use the sensors or the observed map |
+
+`stop()` cancels a running scan, a collision marks it `Blocked`, and reaching the map limit marks it `Failed`. Manual velocity and navigation are rejected during a scan. `observe` and `startScan` are available from C++ only; the HTTP API has no endpoint for them yet.
+
+### Differences from a real sensor
+
+The model is meant for developing mapping logic and is not evidence that it works on hardware:
+
+- A real wall struck at an angle often returns no echo. Here it always does.
+- There is no noise, and no material absorbs sound.
+- The cone is sharp and even. A real sensor fades towards its edges.
+- Readings are instant, and several sensors never interfere with each other.
+- Gaps narrower than the cone may stay hidden, and objects thinner than the spacing between rays can be missed.
+- Reactive mode usually casts fewer rays than mapping does, so it can miss thin objects that the map shows.
 
 ## HTTP API
 

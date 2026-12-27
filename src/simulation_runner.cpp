@@ -32,7 +32,6 @@ namespace robot_simulation{
     {
         Environment environment;
         Robot robot;
-        DistanceSensorsFrontSetup front_sensors;
         std::unique_ptr <Simulation> simulation;
         std::unique_ptr <Controller> controller;
         std::optional<SimulationUpdate> last_update;
@@ -53,11 +52,14 @@ namespace robot_simulation{
         explicit Session (const SceneConfig& config):
         environment(config.environment_size),
         robot(config.robot.pose, config.robot.velocity, config.robot.size),
-        front_sensors(setupDistanceSensorsOnRobot(robot, pi/4.0)),
         controller(std::make_unique<AvoidObstaclesController>(config.controller.safe_distance,
                                                 config.controller.critical_distance,
                                                 config.controller.velocity_gain_critical))
         {
+            if (config.sensor_mounts.empty()){
+                throw std::invalid_argument("Robot needs at least one distance sensor");
+            }
+            setupDistanceSensorsOnRobot(robot, config.sensor_mounts);
             for (const auto& obstacle : config.obstacles){
                 environment.addObstacle(Obstacle(obstacle.pose, obstacle.size));
             }
@@ -151,7 +153,7 @@ namespace robot_simulation{
         }
         const OccupancyMapper mapper;
         const MappingMeasurement measurement = session_->simulation->getMappingMeasurement(
-            session_->front_sensors.front_sensor.id);
+            forwardSensorId(session_->robot));
         if (!session_->observed_grid){
             ObservedGrid grid(resolution);
             mapper.seedKnownSafeFootprint(grid, session_->robot.getPose(),
@@ -218,7 +220,7 @@ namespace robot_simulation{
             Velocity initial_velocity = config_.robot.velocity;
             session_->robot.setVelocity(initial_velocity.linear_velocity, initial_velocity.angular_velocity);
             Velocity controller_velocity = session_->controller->calculateVelocity(session_->robot,
-                session_->environment, config_.ray_count, session_->front_sensors);
+                session_->environment, config_.ray_count);
             session_->robot.setVelocity(controller_velocity.linear_velocity,
                 controller_velocity.angular_velocity);
         }
@@ -410,23 +412,23 @@ namespace robot_simulation{
     SceneConfig SimulationRunner::getSceneConfig() const {return config_;}
 
     std::vector<SensorDescription> SimulationRunner::getSensorDescriptions() const {
-        const auto& sensors = session_->robot.getDistanceSensors();
-        const auto describe = [&sensors](const SensorInfo& info, const char* role) {
-            const DistanceSensor& sensor = sensors.at(info.id);
-            return SensorDescription{
-                info.id,
+        std::vector<SensorDescription> descriptions;
+        const std::vector<DistanceSensor>& sensors = session_->robot.getDistanceSensors();
+        for (DistanceSensorID id = 0; id < sensors.size(); ++id){
+            const DistanceSensor& sensor = sensors[id];
+            const double angle = mountAngle(sensor);
+            const char* role = std::abs(angle) <= epsilon ? "front" :
+                std::abs(angle) > pi / 2.0 + epsilon ? "rear" :
+                angle > 0.0 ? "front_left" : "front_right";
+            descriptions.push_back({
+                id,
                 role,
                 sensor.getRelativeToRobotPose(),
                 sensor.getSensorMinDistance(),
                 sensor.getSensorMaxDistance(),
                 sensor.getSensorFieldOfView()
-            };
-        };
-
-        return {
-            describe(session_->front_sensors.front_lef_sensor, "front_left"),
-            describe(session_->front_sensors.front_sensor, "front"),
-            describe(session_->front_sensors.front_right_sensor, "front_right")
-        };
+            });
+        }
+        return descriptions;
     }
 }//robot_simulation

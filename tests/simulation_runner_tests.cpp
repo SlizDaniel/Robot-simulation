@@ -65,9 +65,9 @@ TEST(SimulationRunnerTests, DescribesMountedSensorsInMeasurementOrder) {
         EXPECT_EQ(sensors[i].id, i);
         EXPECT_DOUBLE_EQ(sensors[i].relative_pose.x, 0.0);
         EXPECT_DOUBLE_EQ(sensors[i].relative_pose.y, 0.0);
-        EXPECT_DOUBLE_EQ(sensors[i].min_distance, 0.0);
-        EXPECT_DOUBLE_EQ(sensors[i].max_distance, 20.0);
-        EXPECT_DOUBLE_EQ(sensors[i].field_of_view, pi / 2.0);
+        EXPECT_DOUBLE_EQ(sensors[i].min_distance, 0.02);
+        EXPECT_DOUBLE_EQ(sensors[i].max_distance, 4.0);
+        EXPECT_DOUBLE_EQ(sensors[i].field_of_view, pi / 12.0);
     }
     EXPECT_NEAR(sensors[0].relative_pose.theta, pi / 4.0, tolerance);
     EXPECT_DOUBLE_EQ(sensors[1].relative_pose.theta, 0.0);
@@ -97,7 +97,7 @@ TEST(SimulationRunnerTests, ObservesFrontBeamAndSeedsSafeFootprint){
     EXPECT_NEAR(measurement.distance, 4.0, tolerance);
     EXPECT_EQ(grid.getCellState({-1, -1}), CellState::Free);
     EXPECT_EQ(grid.getCellState({-3, -1}), CellState::Unknown);
-    EXPECT_EQ(grid.getCellState({7, 0}), CellState::Free);
+    EXPECT_EQ(grid.getCellState({6, 0}), CellState::Free);
     EXPECT_EQ(grid.getCellState({8, 0}), CellState::Occupied);
     EXPECT_EQ(grid.getCellState({9, 0}), CellState::Unknown);
     EXPECT_EQ(runner.getSimulationStep(), 0U);
@@ -176,8 +176,7 @@ TEST(SimulationRunnerTests, AcceptedStepDoesNotCreateAnObservedMap){
 
 TEST(SimulationRunnerTests, FootprintBeyondTheCellLimitKeepsTheStepAndTheMap){
     SimulationRunner runner(makeConfig());
-    runner.observe(0.0065);
-    const std::size_t revision = runner.getObservedGrid().getRevision();
+    runner.observe(0.00325);
     const std::size_t columns = runner.getObservedGrid().getColumnCount();
 
     runner.setManualVelocity({-1.0, 0.0});
@@ -186,8 +185,49 @@ TEST(SimulationRunnerTests, FootprintBeyondTheCellLimitKeepsTheStepAndTheMap){
 
     EXPECT_TRUE(update.step_accepted);
     EXPECT_NEAR(runner.getRobotPose().x, -0.5, tolerance);
-    EXPECT_EQ(runner.getObservedGrid().getRevision(), revision);
+    const ObservedGrid& grid = runner.getObservedGrid();
+    EXPECT_EQ(grid.getCellState(grid.getCellId({-1.4, 0.5})), CellState::Unknown);
     EXPECT_EQ(runner.getObservedGrid().getColumnCount(), columns);
+}
+
+TEST(SimulationRunnerTests, ManualStepDoesNotCreateAnObservedMap){
+    SimulationRunner runner(makeConfig());
+    runner.setManualVelocity({1.0, 0.0});
+
+    ASSERT_TRUE(runner.update().step_accepted);
+
+    EXPECT_THROW(runner.getObservedGrid(), std::logic_error);
+}
+
+TEST(SimulationRunnerTests, ReactiveStepDoesNotMeasure){
+    SimulationRunner runner(makeConfig());
+    runner.observe(0.5);
+
+    ASSERT_TRUE(runner.update().step_accepted);
+
+    EXPECT_EQ(runner.getObservedGrid().getCellState({8, 0}), CellState::Unknown);
+}
+
+TEST(SimulationRunnerTests, DescribesAndDrivesACustomSensorSetup){
+    SceneConfig config = makeConfig();
+    config.sensor_mounts = {{1.0, 0.0, 0.0}, {-1.0, 0.0, pi}};
+    SimulationRunner runner(config);
+
+    const std::vector<SensorDescription> sensors = runner.getSensorDescriptions();
+    ASSERT_EQ(sensors.size(), 2U);
+    EXPECT_EQ(sensors[0].role, "front");
+    EXPECT_EQ(sensors[1].role, "rear");
+    EXPECT_NEAR(runner.observe(0.5).sensor_pose.x, 1.0, tolerance);
+    const SimulationUpdate update = runner.update();
+    EXPECT_TRUE(update.step_accepted);
+    EXPECT_EQ(update.raycast_results.size(), 2U);
+}
+
+TEST(SimulationRunnerTests, RejectsASceneWithoutSensors){
+    SceneConfig config = makeConfig();
+    config.sensor_mounts.clear();
+
+    EXPECT_THROW(SimulationRunner{config}, std::invalid_argument);
 }
 
 TEST(SimulationRunnerTests, RejectedMapAllocationLeavesObservedStateUninitialized){

@@ -1,24 +1,45 @@
 #include <robot_simulation/distance_sensors_front_setup.hpp>
+#include <robot_simulation/math_constants.hpp>
 #include <robot_simulation/robot.hpp>
 #include <cmath>
 #include <stdexcept>
 
 namespace robot_simulation {
-    DistanceSensorsFrontSetup setupDistanceSensorsOnRobot(Robot& robot, 
-        double single_sensor_field_of_view){
-        if (!std::isfinite(single_sensor_field_of_view)){
-            throw std::invalid_argument("Sensor rotation must be finite");
+    namespace{
+        constexpr double min_range = 0.02;
+        constexpr double max_range = 4.0;
+        constexpr double field_of_view = pi / 12.0;
+    }
+
+    std::vector<Pose> defaultSensorMounts(){
+        return {{0.0, 0.0, pi / 4.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, -pi / 4.0}};
+    }
+
+    void setupDistanceSensorsOnRobot(Robot& robot, const std::vector<Pose>& mounts){
+        std::vector<DistanceSensor> sensors;
+        for (const Pose& mount : mounts){
+            sensors.emplace_back(min_range, max_range, mount, field_of_view);
         }
-        DistanceSensor front_left_sensor(0.0, 20.0, Pose{}, pi / 2.0);
-        DistanceSensor front_sensor(0.0, 20.0, Pose{}, pi / 2.0);
-        DistanceSensor front_right_sensor(0.0, 20.0, Pose{}, pi / 2.0);
-        front_left_sensor.setToRobotRotation(single_sensor_field_of_view);
-        front_right_sensor.setToRobotRotation(-single_sensor_field_of_view);
-        DistanceSensorID front_left_sensor_id = robot.addDistanceSensor(front_left_sensor);
-        DistanceSensorID front_sensor_id = robot.addDistanceSensor(front_sensor);
-        DistanceSensorID front_right_sensor_id = robot.addDistanceSensor(front_right_sensor);
-        return {{InitialPositions::FRONTLEFT, front_left_sensor_id},
-                {InitialPositions::FRONT, front_sensor_id},
-                {InitialPositions::FRONTRIGHT, front_right_sensor_id}};
+        for (const DistanceSensor& sensor : sensors){
+            robot.addDistanceSensor(sensor);
+        }
+    }
+
+    double mountAngle(const DistanceSensor& sensor){
+        return std::remainder(sensor.getRelativeToRobotPose().theta, 2.0 * pi);
+    }
+
+    DistanceSensorID forwardSensorId(const Robot& robot){
+        const std::vector<DistanceSensor>& sensors = robot.getDistanceSensors();
+        if (sensors.empty()){
+            throw std::logic_error("Robot has no distance sensors");
+        }
+        DistanceSensorID forward = 0;
+        for (DistanceSensorID id = 1; id < sensors.size(); ++id){
+            if (std::abs(mountAngle(sensors[id])) < std::abs(mountAngle(sensors[forward]))){
+                forward = id;
+            }
+        }
+        return forward;
     }
 }

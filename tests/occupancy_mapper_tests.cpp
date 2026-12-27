@@ -6,220 +6,110 @@
 #include <stdexcept>
 
 namespace robot_simulation{
-    TEST(OccupancyMapperTests, HitMarksFreeCellsAndOccupiedEndpoint){
-        ObservedGrid grid(1.0);
-        const OccupancyMapper mapper;
-        const MappingMeasurement measurement{
-            Pose{0.5, 0.5, 0.0}, 0.0, 5.0, 3.0, MeasurementStatus::Hit, 7
-        };
+    namespace{
+        constexpr double cone = pi / 12.0;
 
-        mapper.integrate(grid, measurement);
-
-        EXPECT_EQ(grid.getCellState({0, 0}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({1, 0}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({2, 0}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({3, 0}), CellState::Occupied);
-        EXPECT_EQ(grid.getCellState({4, 0}), CellState::Unknown);
-        EXPECT_EQ(grid.getColumnCount(), 4U);
-        EXPECT_EQ(grid.getRowCount(), 1U);
-    }
-
-    TEST(OccupancyMapperTests, NoHitStopsAtMaximumRangeWithoutAddingAnObstacle){
-        ObservedGrid grid(1.0);
-        const OccupancyMapper mapper;
-        const MappingMeasurement measurement{
-            Pose{0.5, 0.5, 0.0}, 0.0, 3.5, 0.0, MeasurementStatus::NoHit, 1
-        };
-
-        mapper.integrate(grid, measurement);
-
-        for (int column = 0; column <= 3; ++column){
-            EXPECT_EQ(grid.getCellState({column, 0}), CellState::Free);
+        MappingMeasurement hitAt(Pose pose, double distance){
+            return {pose, 0.02, 4.0, distance, MeasurementStatus::Hit, 1, cone};
         }
-        EXPECT_EQ(grid.getCellState({4, 0}), CellState::Unknown);
-    }
 
-    TEST(OccupancyMapperTests, BlindZoneStaysUnknownAndRangeLimitsAreInclusive){
-        ObservedGrid grid(1.0);
-        const OccupancyMapper mapper;
-        mapper.integrate(grid, {
-            Pose{0.5, 0.5, 0.0}, 1.0, 3.0, 1.0, MeasurementStatus::Hit, 1
-        });
-
-        EXPECT_EQ(grid.getCellState({0, 0}), CellState::Unknown);
-        EXPECT_EQ(grid.getCellState({1, 0}), CellState::Occupied);
-
-        mapper.integrate(grid, {
-            Pose{0.5, 1.5, 0.0}, 1.0, 3.0, 3.0, MeasurementStatus::Hit, 2
-        });
-
-        EXPECT_EQ(grid.getCellState({0, 1}), CellState::Unknown);
-        EXPECT_EQ(grid.getCellState({1, 1}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({2, 1}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({3, 1}), CellState::Occupied);
-    }
-
-    TEST(OccupancyMapperTests, HitOnBoundaryKeepsSurfaceCellOccupied){
-        ObservedGrid grid(1.0);
-        const OccupancyMapper mapper;
-        mapper.integrate(grid, {
-            Pose{0.5, 0.5, 0.0}, 0.0, 2.0, 0.5, MeasurementStatus::Hit, 1
-        });
-
-        EXPECT_EQ(grid.getCellState({0, 0}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({1, 0}), CellState::Occupied);
-
-        ObservedGrid reverse_grid(1.0);
-        mapper.integrate(reverse_grid, {
-            Pose{2.5, 0.5, pi}, 0.0, 2.0, 0.5, MeasurementStatus::Hit, 1
-        });
-
-        EXPECT_EQ(reverse_grid.getCellState({2, 0}), CellState::Occupied);
-        EXPECT_EQ(reverse_grid.getCellState({1, 0}), CellState::Unknown);
-    }
-
-    TEST(OccupancyMapperTests, DiagonalRaySkipsCellsOnlyTouchedAtCorners){
-        ObservedGrid grid(1.0);
-        const OccupancyMapper mapper;
-        mapper.integrate(grid, {
-            Pose{0.5, 0.5, pi / 4.0}, 0.0, 4.0, 2.0 * std::sqrt(2.0),
-            MeasurementStatus::Hit, 1
-        });
-
-        EXPECT_EQ(grid.getCellState({0, 0}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({1, 1}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({2, 2}), CellState::Occupied);
-        EXPECT_EQ(grid.getCellState({1, 0}), CellState::Unknown);
-        EXPECT_EQ(grid.getCellState({0, 1}), CellState::Unknown);
-    }
-
-    TEST(OccupancyMapperTests, NearAxisBeamOnGridLineStaysInEndpointColumn){
-        ObservedGrid grid(0.05);
-        const OccupancyMapper mapper;
-        ASSERT_NO_THROW(mapper.integrate(grid, {
-            Pose{2.0, 3.0, pi / 2.0}, 0.0, 20.0, 2.0, MeasurementStatus::Hit, 1
-        }));
-
-        const GridCell endpoint = grid.getCellId({2.0, 5.0});
-        EXPECT_EQ(grid.getCellState(endpoint), CellState::Occupied);
-        EXPECT_EQ(grid.getCellState({endpoint.column, endpoint.row - 1}),
-            CellState::Free);
-        EXPECT_EQ(grid.getColumnCount(), 1U);
-    }
-
-    TEST(OccupancyMapperTests, NearAxisBeamOnGridLineStaysInEndpointRow){
-        ObservedGrid grid(0.5);
-        const OccupancyMapper mapper;
-        ASSERT_NO_THROW(mapper.integrate(grid, {
-            Pose{4.0, 8.0, -pi}, 0.0, 20.0, 2.0, MeasurementStatus::Hit, 1
-        }));
-
-        for (int column = 5; column <= 7; ++column){
-            EXPECT_EQ(grid.getCellState({column, 16}), CellState::Free);
+        MappingMeasurement noHit(Pose pose){
+            return {pose, 0.02, 4.0, 0.0, MeasurementStatus::NoHit, 1, cone};
         }
-        EXPECT_EQ(grid.getCellState({4, 16}), CellState::Occupied);
-        EXPECT_EQ(grid.getRowCount(), 1U);
     }
 
-    TEST(OccupancyMapperTests, DiagonalBeamEndingOnGridCornerStaysWithinEndpoint){
+    TEST(OccupancyMapperTests, HitClearsTheConeAndMarksTheArc){
+        ObservedGrid grid(0.1);
         const OccupancyMapper mapper;
-        const Pose pose{2.0, 2.0, std::atan2(-2.0, -2.0)};
-        const double distance = std::hypot(2.0, 2.0);
 
-        ObservedGrid hit_grid(1.0);
-        ASSERT_NO_THROW(mapper.integrate(hit_grid, {
-            pose, 0.0, 20.0, distance, MeasurementStatus::Hit, 1
-        }));
-        EXPECT_EQ(hit_grid.getCellState({1, 1}), CellState::Free);
-        int occupied_at_corner = 0;
-        for (const GridCell cell : {GridCell{-1, -1}, GridCell{0, -1},
-            GridCell{-1, 0}, GridCell{0, 0}}){
-            if (hit_grid.getCellState(cell) == CellState::Occupied){
-                ++occupied_at_corner;
+        mapper.integrate(grid, hitAt({0.05, 0.05, 0.0}, 3.0));
+
+        EXPECT_EQ(grid.getCellState({10, 0}), CellState::Free);
+        EXPECT_EQ(grid.getCellState({20, 2}), CellState::Free);
+        EXPECT_EQ(grid.getCellState({30, 0}), CellState::Occupied);
+        EXPECT_EQ(grid.getCellState({30, 3}), CellState::Occupied);
+        EXPECT_EQ(grid.getCellState({30, -3}), CellState::Occupied);
+        EXPECT_EQ(grid.getCellState({32, 0}), CellState::Unknown);
+        EXPECT_EQ(grid.getCellState({20, 6}), CellState::Unknown);
+        EXPECT_EQ(grid.getCellState({-2, 0}), CellState::Unknown);
+    }
+
+    TEST(OccupancyMapperTests, NoHitClearsTheConeUpToMaximumRange){
+        ObservedGrid grid(0.1);
+        const OccupancyMapper mapper;
+
+        mapper.integrate(grid, noHit({0.05, 0.05, 0.0}));
+
+        EXPECT_EQ(grid.getCellState({10, 0}), CellState::Free);
+        EXPECT_EQ(grid.getCellState({39, 0}), CellState::Free);
+        EXPECT_EQ(grid.getCellState({30, 3}), CellState::Free);
+        EXPECT_EQ(grid.getCellState({42, 0}), CellState::Unknown);
+    }
+
+    TEST(OccupancyMapperTests, BlindZoneStaysUnknown){
+        ObservedGrid grid(0.1);
+        const OccupancyMapper mapper;
+
+        mapper.integrate(grid, {{0.05, 0.05, 0.0}, 1.0, 4.0, 2.0,
+            MeasurementStatus::Hit, 1, cone});
+
+        EXPECT_EQ(grid.getCellState({5, 0}), CellState::Unknown);
+        EXPECT_EQ(grid.getCellState({15, 0}), CellState::Free);
+        EXPECT_EQ(grid.getCellState({20, 0}), CellState::Occupied);
+    }
+
+    TEST(OccupancyMapperTests, ConeIsContinuousNearTheSensorAndInEveryDirection){
+        const OccupancyMapper mapper;
+        for (const double theta : {0.0, pi / 2.0, pi, -pi / 2.0, pi / 4.0, 2.0, -2.5}){
+            ObservedGrid grid(0.1);
+            const Pose pose{0.05, 0.05, theta};
+            mapper.integrate(grid, hitAt(pose, 2.0));
+
+            for (double range = 0.1; range < 1.8; range += 0.05){
+                const GridCell cell = grid.getCellId({pose.x + range * std::cos(theta),
+                    pose.y + range * std::sin(theta)});
+                EXPECT_EQ(grid.getCellState(cell), CellState::Free)
+                    << "theta " << theta << " range " << range;
             }
-        }
-        EXPECT_EQ(occupied_at_corner, 1);
-
-        ObservedGrid no_hit_grid(1.0);
-        ASSERT_NO_THROW(mapper.integrate(no_hit_grid, {
-            pose, 0.0, distance, 0.0, MeasurementStatus::NoHit, 2
-        }));
-        EXPECT_EQ(no_hit_grid.getCellState({1, 1}), CellState::Free);
-        EXPECT_EQ(no_hit_grid.getCellState({0, 0}), CellState::Free);
-    }
-
-    TEST(OccupancyMapperTests, BeamsBetweenGridLinePointsStayWithinEndpoint){
-        const OccupancyMapper mapper;
-        for (const double resolution : {0.05, 0.1, 0.5, 1.0}){
-            for (int start_x = -3; start_x <= 3; ++start_x){
-                for (int start_y = -3; start_y <= 3; ++start_y){
-                    for (int end_x = -3; end_x <= 3; ++end_x){
-                        for (int end_y = -3; end_y <= 3; ++end_y){
-                            const double dx = (end_x - start_x) * resolution;
-                            const double dy = (end_y - start_y) * resolution;
-                            const Pose pose{start_x * resolution,
-                                start_y * resolution, std::atan2(dy, dx)};
-                            ObservedGrid grid(resolution);
-                            ASSERT_NO_THROW(mapper.integrate(grid, {
-                                pose, 0.0, 20.0, std::hypot(dx, dy),
-                                MeasurementStatus::Hit, 1
-                            })) << "resolution " << resolution
-                                << ", from (" << start_x << ", " << start_y
-                                << ") to (" << end_x << ", " << end_y << ")";
-                        }
-                    }
-                }
-            }
+            EXPECT_EQ(grid.getCellState(grid.getCellId({pose.x + 2.0 * std::cos(theta),
+                pose.y + 2.0 * std::sin(theta)})), CellState::Occupied) << "theta " << theta;
         }
     }
 
-    TEST(OccupancyMapperTests, RotatedReadingsGrowMapIntoNegativeCoordinates){
-        ObservedGrid grid(1.0, Point{0.25, -0.25});
+    TEST(OccupancyMapperTests, ReadingsThatSeeThroughAGuessClearIt){
+        ObservedGrid grid(0.1);
         const OccupancyMapper mapper;
-        mapper.integrate(grid, {
-            Pose{1.75, 1.25, -pi / 2.0}, 0.0, 4.0, 2.0,
-            MeasurementStatus::Hit, 4
-        });
+        mapper.integrate(grid, hitAt({0.05, 0.05, 0.0}, 2.0));
+        ASSERT_EQ(grid.getCellState({20, 2}), CellState::Occupied);
 
-        EXPECT_EQ(grid.getCellState({1, 1}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({1, 0}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({1, -1}), CellState::Occupied);
-        EXPECT_EQ(grid.getMinimumCell(), (GridCell{1, -1}));
+        for (int reading = 0; reading < 3; ++reading){
+            mapper.integrate(grid, noHit({0.05, 0.05, 0.1}));
+        }
+
+        EXPECT_EQ(grid.getCellState({20, 2}), CellState::Free);
     }
 
-    TEST(OccupancyMapperTests, AnotherViewpointRevealsSpaceBehindAnEarlierHit){
-        ObservedGrid grid(1.0);
+    TEST(OccupancyMapperTests, RepeatedReadingsDoNotChangeRevision){
+        ObservedGrid grid(0.1);
         const OccupancyMapper mapper;
-        mapper.integrate(grid, {
-            Pose{0.5, 0.5, 0.0}, 0.0, 5.0, 2.0, MeasurementStatus::Hit, 1
-        });
-        EXPECT_EQ(grid.getCellState({4, 0}), CellState::Unknown);
-
-        mapper.integrate(grid, {
-            Pose{5.5, 0.5, pi}, 0.0, 1.0, 0.0, MeasurementStatus::NoHit, 2
-        });
-
-        EXPECT_EQ(grid.getCellState({4, 0}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({5, 0}), CellState::Free);
-        EXPECT_EQ(grid.getCellState({2, 0}), CellState::Occupied);
-    }
-
-    TEST(OccupancyMapperTests, OccupiedEvidenceWinsAndRepeatedReadingsDoNotChangeRevision){
-        ObservedGrid grid(1.0);
-        const OccupancyMapper mapper;
-        mapper.integrate(grid, {
-            Pose{0.5, 0.5, 0.0}, 0.0, 4.0, 2.0, MeasurementStatus::Hit, 1
-        });
-        const MappingMeasurement no_hit{
-            Pose{0.5, 0.5, 0.0}, 0.0, 4.0, 0.0, MeasurementStatus::NoHit, 2
-        };
-        mapper.integrate(grid, no_hit);
+        mapper.integrate(grid, hitAt({0.05, 0.05, 0.0}, 2.0));
         const std::size_t revision = grid.getRevision();
-        mapper.integrate(grid, no_hit);
 
-        EXPECT_EQ(grid.getCellState({2, 0}), CellState::Occupied);
-        EXPECT_EQ(grid.getCellState({3, 0}), CellState::Free);
+        for (int reading = 0; reading < 20; ++reading){
+            mapper.integrate(grid, hitAt({0.05, 0.05, 0.0}, 2.0));
+        }
+
         EXPECT_EQ(grid.getRevision(), revision);
+    }
+
+    TEST(OccupancyMapperTests, OneEchoDoesNotOverrideTheGroundUnderTheRobot){
+        ObservedGrid grid(0.1);
+        const OccupancyMapper mapper;
+        mapper.seedKnownSafeFootprint(grid, Pose{}, Rectangle{1.0, 1.0});
+
+        mapper.integrate(grid, hitAt({0.05, 0.05, 0.0}, 0.3));
+
+        EXPECT_EQ(grid.getCellState({3, 0}), CellState::Free);
     }
 
     TEST(OccupancyMapperTests, InvalidAndRejectedReadingsLeaveMapUnchanged){
@@ -229,18 +119,18 @@ namespace robot_simulation{
         const OccupancyMapper mapper;
         const double nan = std::numeric_limits<double>::quiet_NaN();
 
-        mapper.integrate(grid, {
-            Pose{nan, 0.0, 0.0}, 0.0, 5.0, nan,
-            MeasurementStatus::Invalid, 1
-        });
-        EXPECT_THROW(mapper.integrate(grid, {
-            Pose{0.5, 0.5, 0.0}, 0.0, 5.0, nan,
-            MeasurementStatus::Hit, 2
-        }), std::invalid_argument);
-        EXPECT_THROW(mapper.integrate(grid, {
-            Pose{0.5, 0.5, 0.0}, 0.0, 5.0, 0.0,
-            MeasurementStatus::NoHit, 3
-        }), std::length_error);
+        mapper.integrate(grid, {Pose{nan, 0.0, 0.0}, 0.0, 5.0, nan,
+            MeasurementStatus::Invalid, 1, cone});
+        EXPECT_THROW(mapper.integrate(grid, {Pose{0.5, 0.5, 0.0}, 0.0, 5.0, nan,
+            MeasurementStatus::Hit, 2, cone}), std::invalid_argument);
+        EXPECT_THROW(mapper.integrate(grid, {Pose{0.5, 0.5, 0.0}, 0.0, 5.0, 1.0,
+            MeasurementStatus::Hit, 3, 0.0}), std::invalid_argument);
+        EXPECT_THROW(mapper.integrate(grid, {Pose{0.5, 0.5, 0.0}, 0.0, 5.0, 1.0,
+            MeasurementStatus::Hit, 3, 2.0 * pi}), std::invalid_argument);
+        EXPECT_THROW(mapper.integrate(grid, {Pose{0.5, 0.5, 0.0}, 0.0, 5.0, 1.0,
+            MeasurementStatus::Hit, 3, nan}), std::invalid_argument);
+        EXPECT_THROW(mapper.integrate(grid, {Pose{0.5, 0.5, 0.0}, 0.0, 5.0, 0.0,
+            MeasurementStatus::NoHit, 4, cone}), std::length_error);
 
         EXPECT_EQ(grid.getMinimumCell(), (GridCell{0, 0}));
         EXPECT_EQ(grid.getColumnCount(), 1U);
