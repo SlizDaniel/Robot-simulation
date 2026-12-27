@@ -13,6 +13,7 @@
 #include <robot_simulation/occupancy_grid.hpp>
 #include <robot_simulation/occupancy_mapper.hpp>
 #include <robot_simulation/path_planner.hpp>
+#include <robot_simulation/rotation_scan.hpp>
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -46,7 +47,7 @@ namespace robot_simulation{
         NavigationStatus navigation_status = NavigationStatus::Idle;
         ControlMode control_mode = ControlMode::Reactive;
         Velocity manual_velocity{};
-
+        std::optional<RotationScan> scan;
         bool stopped = false;
 
         explicit Session (const SceneConfig& config):
@@ -96,6 +97,9 @@ namespace robot_simulation{
         if (session_->control_mode == ControlMode::Navigation){
             throw std::logic_error("Manual velocity requires cancelling active navigation first");
         }
+        if (session_->control_mode == ControlMode::Scanning){
+            throw std::logic_error("Manual velocity requires cancelling the active scan first");
+        }
         if (!std::isfinite(velocity.linear_velocity) ||
             !std::isfinite(velocity.angular_velocity)){
             throw std::invalid_argument("Manual velocities must be finite");
@@ -115,6 +119,26 @@ namespace robot_simulation{
         session_->manual_velocity = {};
         session_->clearNavigation();
         session_->control_mode = ControlMode::Idle;
+        if (scan_status_ == ScanStatus::Scanning){
+            scan_status_ = ScanStatus::Cancelled;
+        }
+    }
+
+    void SimulationRunner::startScan(){
+        if (session_->stopped || session_->control_mode == ControlMode::Navigation || 
+            session_->control_mode == ControlMode::Scanning){
+            throw(std::logic_error("Session stopped or in navigation/scanning mode"));
+        }
+        double sample_angle = scan_settings_.sample_angle;
+        double angular_speed = scan_settings_.angular_speed;
+        double resolution = scan_settings_.resolution;
+        RotationScan rotation_scan(sample_angle, angular_speed, config_.dt);
+        observe(resolution);
+        session_->clearNavigation();
+        session_->robot.stop();
+        scan_status_ = ScanStatus::Scanning;
+        session_->control_mode = ControlMode::Scanning;
+        session_->scan = rotation_scan;
     }
 
     MappingMeasurement SimulationRunner::observe(double resolution){
@@ -202,6 +226,10 @@ namespace robot_simulation{
             const Velocity& command = session_->manual_velocity;
             session_->robot.setVelocity(command.linear_velocity, command.angular_velocity);
         }
+        else if (session_->control_mode == ControlMode::Scanning){
+            double angular_velocity = session_->scan->nextAngularVelocity();
+            session_->robot.setVelocity(0.0, angular_velocity);
+        }
         else if (session_->control_mode == ControlMode::Idle){
             session_->robot.stop();
         }
@@ -220,6 +248,9 @@ namespace robot_simulation{
             session_->stopped = true;
             if (session_->navigation_status == NavigationStatus::FollowingPath){
                 session_->navigation_status = NavigationStatus::Blocked;
+            }
+            if (scan_status_ == ScanStatus::Scanning){
+                scan_status_ = ScanStatus::Blocked;
             }
         }
         else if (session_->navigation_status == NavigationStatus::FollowingPath){
@@ -248,7 +279,24 @@ namespace robot_simulation{
                 }
             }
         }
-
+        if (update.step_accepted && session_->control_mode == ControlMode::Scanning){
+            bool is_sample_point = session_->scan->advance();
+            if (is_sample_point){
+                try{
+                    observe(scan_settings_.resolution);
+                }
+                catch(const std::length_error&){
+                    scan_status_ = ScanStatus::Failed;
+                    session_->control_mode = ControlMode::Idle;
+                    session_->robot.stop();
+                }
+            }
+            if (session_->scan->isComplete()){
+                scan_status_ = ScanStatus::Complete;
+                session_->control_mode = ControlMode::Idle;
+                session_->robot.stop();
+            }
+        }
         if (!update.step_accepted ||
             (session_->control_mode == ControlMode::Navigation &&
                 session_->navigation_status != NavigationStatus::FollowingPath)){
@@ -261,6 +309,9 @@ namespace robot_simulation{
         double safety_margin, std::size_t max_steps){
         if (session_->stopped){
             throw std::logic_error("Session stopped! Reset required.");
+        }
+        if (session_->control_mode == ControlMode::Scanning){
+            throw std::logic_error("Navigation requires cancelling the active scan first");
         }
         if (config_.robot.velocity.linear_velocity == 0.0){
             throw std::invalid_argument("Navigation requires a nonzero configured linear speed");
@@ -332,6 +383,7 @@ namespace robot_simulation{
 
     void SimulationRunner::reset(){
         session_ = std::make_unique<Session>(config_);
+        scan_status_ = ScanStatus::Idle;
     }
 
     Pose SimulationRunner::getRobotPose() const {return session_->robot.getPose();}

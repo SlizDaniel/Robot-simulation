@@ -5,13 +5,21 @@
 #include <robot_simulation/simulation_snapshot.hpp>
 #include <robot_simulation/sensor_description.hpp>
 #include <robot_simulation/observed_grid.hpp>
+#include <robot_simulation/math_constants.hpp>
 #include <cstddef>
 #include <memory>
 #include <vector>
 
 namespace robot_simulation {
-    enum class ControlMode{Reactive, Manual, Navigation, Idle};
+    enum class ControlMode{Reactive, Manual, Navigation, Idle, Scanning};
     enum class NavigationStatus{Idle, FollowingPath, GoalReached, Blocked, Failed};
+    enum class ScanStatus{Idle, Scanning, Complete, Cancelled, Blocked, Failed};
+
+    struct ScanSettings{
+        double resolution = 0.1;
+        double sample_angle = pi/90.0;
+        double angular_speed = pi/2;
+    };
 
     class SimulationRunner{
         public:
@@ -28,6 +36,10 @@ namespace robot_simulation {
         void setManualVelocity(Velocity velocity);
 
         void stop();
+
+        ScanStatus getScanStatus () const {return scan_status_;}
+
+        void startScan ();
 
         MappingMeasurement observe(double resolution);
 
@@ -64,6 +76,7 @@ namespace robot_simulation {
         struct Session;
         std::unique_ptr<Session> session_;
         SceneConfig config_;
-
+        ScanSettings scan_settings_;
+        ScanStatus scan_status_ = ScanStatus::Idle;
     };
 }//robot_simulation
