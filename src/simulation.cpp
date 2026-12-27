@@ -5,6 +5,10 @@
 #include <stdexcept>
 
 namespace robot_simulation{
+    namespace{
+        constexpr int mapping_ray_count = 15;
+    }
+
     Simulation::Simulation(double dt, Robot& robot, Environment& environment, int sensor_ray_count):
         step_time_(dt),
         robot_(robot),
@@ -38,10 +42,11 @@ namespace robot_simulation{
             sensor.getSensorMaxDistance(),
             0.0,
             MeasurementStatus::Invalid,
-            simulation_step_
+            simulation_step_,
+            sensor.getSensorFieldOfView()
         };
         const RaycastResult result = sensor.nearestObjectDetected(
-            environment_, 1, robot_pose);
+            environment_, mapping_ray_count, robot_pose);
         if (result.object_detected &&
             result.detection_type == DetectionType::OBJECTDETECTED &&
             std::isfinite(result.distance_to_object) &&
@@ -50,7 +55,7 @@ namespace robot_simulation{
             measurement.distance = result.distance_to_object;
             measurement.status = MeasurementStatus::Hit;
         }
-        else if (!result.object_detected && measurement.min_range == 0.0 &&
+        else if (!result.object_detected &&
             ((result.detection_type == DetectionType::OBJECTOUTOFRANGE &&
                 std::isfinite(result.distance_to_object) &&
                 result.distance_to_object > measurement.max_range) ||

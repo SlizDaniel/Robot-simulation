@@ -119,4 +119,27 @@ namespace robot_simulation{
         EXPECT_EQ(grid.getCellState({0, 0}), CellState::Free);
         EXPECT_EQ(grid.getRevision(), original_revision);
     }
+
+    TEST(ObservedGridTests, EvidenceAccumulatesIsBoundedAndSurvivesExpansion){
+        ObservedGrid grid(1.0);
+
+        grid.addEvidence({0, 0}, 2);
+        EXPECT_EQ(grid.getCellState({0, 0}), CellState::Occupied);
+        grid.addEvidence({0, 0}, -1);
+        EXPECT_EQ(grid.getCellState({0, 0}), CellState::Occupied);
+        grid.addEvidence({3, 2}, -1);
+        grid.addEvidence({0, 0}, -1);
+        EXPECT_EQ(grid.getCellState({0, 0}), CellState::Free);
+
+        grid.addEvidence({0, 0}, -100);
+        const std::size_t revision = grid.getRevision();
+        grid.addEvidence({0, 0}, 10);
+        EXPECT_EQ(grid.getRevision(), revision);
+        grid.addEvidence({0, 0}, 1);
+        EXPECT_EQ(grid.getCellState({0, 0}), CellState::Occupied);
+
+        grid.setCellState({1, 0}, CellState::Occupied);
+        grid.addEvidence({1, 0}, -1);
+        EXPECT_EQ(grid.getCellState({1, 0}), CellState::Occupied);
+    }
 }

@@ -1,6 +1,7 @@
 #include <robot_simulation/avoid_obstacles_controller.hpp>
 #include <robot_simulation/distance_sensors_front_setup.hpp>
 #include <robot_simulation/robot.hpp>
+#include <robot_simulation/math_constants.hpp>
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -62,31 +63,27 @@ namespace robot_simulation {
     }//namespace
 
     Velocity AvoidObstaclesController::calculateVelocity(Robot& robot, 
-            Environment& environment, int ray_count, 
-            DistanceSensorsFrontSetup distance_front_sensors) const {
+            Environment& environment, int ray_count) const {
         Velocity current_robot_velocity = robot.getVelocity();
         Pose robot_position = robot.getPose();
-        const std::vector<DistanceSensor>& robot_distance_sensors = robot.getDistanceSensors();
-        SensorInfo front_sensor = distance_front_sensors.front_sensor;
-        SensorInfo left_sensor = distance_front_sensors.front_lef_sensor;
-        SensorInfo right_sensor = distance_front_sensors.front_right_sensor;
-        if (front_sensor.id >= robot_distance_sensors.size() ||
-            left_sensor.id >= robot_distance_sensors.size() ||
-            right_sensor.id >= robot_distance_sensors.size()){
-            throw std::invalid_argument("Distance sensor ID is invalid");
+        const std::vector<DistanceSensor>& sensors = robot.getDistanceSensors();
+        double forward_angle = infinity;
+        for (const DistanceSensor& sensor : sensors){
+            forward_angle = std::min(forward_angle, std::abs(mountAngle(sensor)));
         }
-        DistanceSensor front_robot_sensor = robot_distance_sensors[front_sensor.id];
-        DistanceSensor front_left_robot_sensor = robot_distance_sensors[left_sensor.id];
-        DistanceSensor front_right_robot_sensor = robot_distance_sensors[right_sensor.id];
-        RaycastResult front_sensor_result = front_robot_sensor.nearestObjectDetected
-                                            (environment, ray_count, robot_position);
-        RaycastResult left_sensor_result = front_left_robot_sensor.nearestObjectDetected
-                                            (environment, ray_count, robot_position);
-        RaycastResult right_sensor_result = front_right_robot_sensor.nearestObjectDetected
-                                            (environment, ray_count, robot_position);
-        const double front_sensor_distance = detectedDistance(front_sensor_result);
-        const double left_sensor_distance = detectedDistance(left_sensor_result);
-        const double right_sensor_distance = detectedDistance(right_sensor_result);
+        double front_sensor_distance = infinity;
+        double left_sensor_distance = infinity;
+        double right_sensor_distance = infinity;
+        for (const DistanceSensor& sensor : sensors){
+            const double angle = mountAngle(sensor);
+            if (std::abs(angle) > pi / 2.0 + epsilon){
+                continue;
+            }
+            double& nearest = std::abs(angle) - forward_angle <= epsilon ? front_sensor_distance :
+                angle > 0.0 ? left_sensor_distance : right_sensor_distance;
+            nearest = std::min(nearest, detectedDistance(
+                sensor.nearestObjectDetected(environment, ray_count, robot_position)));
+        }
         Velocity velocity_correction = {0.0, 0.0};
         if (front_sensor_distance < critical_distance_){
             double angular_velocity = 0.0;

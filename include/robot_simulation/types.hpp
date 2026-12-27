@@ -49,6 +49,7 @@ namespace robot_simulation{
         double distance{};
         MeasurementStatus status = MeasurementStatus::Invalid;
         std::size_t step{};
+        double field_of_view{};
     };
 
     using SquareId = std::pair<std::size_t, std::size_t>;

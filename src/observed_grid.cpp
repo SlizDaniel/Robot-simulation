@@ -6,6 +6,8 @@
 
 namespace robot_simulation{
     namespace{
+        constexpr int score_limit = 10;
+
         double worldCoordinate(double origin, double resolution, long double cell){
             const long double value = static_cast<long double>(origin) +
                 cell * static_cast<long double>(resolution);
@@ -131,6 +133,7 @@ namespace robot_simulation{
         const std::size_t new_columns = static_cast<std::size_t>(columns);
         std::vector<CellState> new_cells(new_columns * static_cast<std::size_t>(rows),
             CellState::Unknown);
+        std::vector<std::int8_t> new_scores(new_cells.size(), 0);
         if (!isEmpty()){
             const std::size_t column_offset = static_cast<std::size_t>(
                 static_cast<long long>(minimum_cell_.column) - minimum.column);
@@ -139,13 +142,25 @@ namespace robot_simulation{
             for (std::size_t row = 0; row < row_count_; ++row){
                 std::copy_n(cells_.begin() + row * column_count_, column_count_,
                     new_cells.begin() + (row + row_offset) * new_columns + column_offset);
+                std::copy_n(scores_.begin() + row * column_count_, column_count_,
+                    new_scores.begin() + (row + row_offset) * new_columns + column_offset);
             }
         }
         cells_.swap(new_cells);
+        scores_.swap(new_scores);
         minimum_cell_ = minimum;
         column_count_ = new_columns;
         row_count_ = static_cast<std::size_t>(rows);
         ++revision_;
+    }
+
+    std::size_t ObservedGrid::expandedIndex(GridCell cell){
+        expandToInclude(cell, cell);
+        const std::size_t column = static_cast<std::size_t>(
+            static_cast<long long>(cell.column) - minimum_cell_.column);
+        const std::size_t row = static_cast<std::size_t>(
+            static_cast<long long>(cell.row) - minimum_cell_.row);
+        return row * column_count_ + column;
     }
 
     void ObservedGrid::setCellState(GridCell cell, CellState state){
@@ -153,14 +168,22 @@ namespace robot_simulation{
             state != CellState::Occupied){
             throw std::invalid_argument("Invalid cell state");
         }
-        expandToInclude(cell, cell);
-        const std::size_t column = static_cast<std::size_t>(
-            static_cast<long long>(cell.column) - minimum_cell_.column);
-        const std::size_t row = static_cast<std::size_t>(
-            static_cast<long long>(cell.row) - minimum_cell_.row);
-        CellState& current = cells_[row * column_count_ + column];
-        if (current != state){
-            current = state;
+        const std::size_t index = expandedIndex(cell);
+        scores_[index] = state == CellState::Occupied ? score_limit :
+            state == CellState::Free ? -score_limit : 0;
+        if (cells_[index] != state){
+            cells_[index] = state;
+            ++revision_;
+        }
+    }
+
+    void ObservedGrid::addEvidence(GridCell cell, int evidence){
+        const std::size_t index = expandedIndex(cell);
+        scores_[index] = static_cast<std::int8_t>(
+            std::clamp(scores_[index] + evidence, -score_limit, score_limit));
+        const CellState state = scores_[index] > 0 ? CellState::Occupied : CellState::Free;
+        if (cells_[index] != state){
+            cells_[index] = state;
             ++revision_;
         }
     }

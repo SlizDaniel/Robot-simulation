@@ -19,7 +19,6 @@ namespace {
     using robot_simulation::Pose;
     using robot_simulation::DetectionType;
     using robot_simulation::Controller;
-    using robot_simulation::DistanceSensorsFrontSetup;
     using robot_simulation::Environment;
     using robot_simulation::RaycastResult;
     using robot_simulation::Robot;
@@ -120,7 +119,6 @@ namespace {
         Environment& environment,
         const Controller& controller,
         int ray_count,
-        const DistanceSensorsFrontSetup& front_sensors,
         const Velocity& desired_velocity
     ){
         for(std::size_t step = 0; step < step_count; ++step){
@@ -129,7 +127,7 @@ namespace {
                 desired_velocity.angular_velocity
             );
             const Velocity controlled_velocity = controller.calculateVelocity(
-                robot, environment, ray_count, front_sensors
+                robot, environment, ray_count
             );
             robot.setVelocity(
                 controlled_velocity.linear_velocity,
@@ -196,10 +194,9 @@ int main(){
         robot_size
     );
 
-    const DistanceSensorsFrontSetup front_sensors =
-        setupDistanceSensorsOnRobot(robot, pi / 4.0);
+    setupDistanceSensorsOnRobot(robot);
     std::unique_ptr<Controller> avoid_obstacle_controller =
-        std::make_unique<AvoidObstaclesController>(5.0, 2.0, 0.2);
+        std::make_unique<AvoidObstaclesController>(5.0, 2.5, 0.2);
     Simulation simulation(step_time, robot, environment, ray_count);
 
     const Velocity first_phase_velocity{2.0, 0.25};
@@ -234,7 +231,6 @@ int main(){
         environment,
         *avoid_obstacle_controller,
         ray_count,
-        front_sensors,
         first_phase_velocity
     );
     printPhaseResult(
@@ -251,7 +247,6 @@ int main(){
         environment,
         *avoid_obstacle_controller,
         ray_count,
-        front_sensors,
         second_phase_velocity
     );
     printPhaseResult(
