@@ -26,9 +26,9 @@ def test_config_reports_active_scene_and_mounted_sensors(server, scene, fail_sce
         assert sensor["relative_pose"] == {
             "x": 0.0, "y": 0.0, "theta": pytest.approx(theta)
         }
-        assert sensor["min_distance"] == 0.0
-        assert sensor["max_distance"] == 20.0
-        assert sensor["field_of_view"] == pytest.approx(math.pi / 2)
+        assert sensor["min_distance"] == 0.02
+        assert sensor["max_distance"] == 4.0
+        assert sensor["field_of_view"] == pytest.approx(math.pi / 12)
 
     response_step = requests.post(f"{server}/api/simulation/step", timeout=5)
     assert response_step.status_code == 200

@@ -1,5 +1,6 @@
 #pragma once
 #include <robot_simulation/types.hpp>
+#include <cstdint>
 #include <vector>
 
 namespace robot_simulation{
@@ -15,6 +16,9 @@ namespace robot_simulation{
         std::size_t row_count_ = 0;
         std::size_t revision_ = 0;
         std::vector<CellState> cells_;
+        std::vector<std::int8_t> scores_;
+
+        std::size_t expandedIndex(GridCell cell);
 
         public:
 
@@ -38,5 +42,6 @@ namespace robot_simulation{
 
         void expandToInclude(GridCell minimum, GridCell maximum);
         void setCellState(GridCell cell, CellState state);
+        void addEvidence(GridCell cell, int evidence);
     };
 }

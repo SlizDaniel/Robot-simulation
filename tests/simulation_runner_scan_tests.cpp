@@ -46,8 +46,8 @@ namespace robot_simulation{
         const ScanSettings settings;
 
         EXPECT_DOUBLE_EQ(settings.resolution, 0.1);
-        EXPECT_DOUBLE_EQ(settings.sample_angle, pi / 90.0);
-        EXPECT_DOUBLE_EQ(settings.angular_speed, pi / 2.0);
+        EXPECT_DOUBLE_EQ(settings.sample_angle, pi / 36.0);
+        EXPECT_DOUBLE_EQ(settings.angular_speed, pi / 3.0);
     }
 
     TEST(SimulationRunnerScanTests, StartTakesTheFirstMeasurementWithoutMoving){
@@ -65,24 +65,24 @@ namespace robot_simulation{
     }
 
     TEST(SimulationRunnerScanTests, MeasuresOnlyAtSamplePoints){
-        SimulationRunner runner(makeRoom(0.0, 1.0 / 180.0));
+        SimulationRunner runner(makeRoom(0.0, 1.0 / 48.0));
         runner.startScan();
 
         for (int step = 0; step < 3; ++step){
             ASSERT_TRUE(runner.update().step_accepted);
         }
-        EXPECT_EQ(stateAt(runner, 32, 3), CellState::Unknown);
+        EXPECT_EQ(stateAt(runner, 22, 5), CellState::Unknown);
 
         ASSERT_TRUE(runner.update().step_accepted);
-        EXPECT_NEAR(runner.getRobotPose().theta, pi / 90.0, tolerance);
-        EXPECT_EQ(stateAt(runner, 32, 3), CellState::Occupied);
+        EXPECT_NEAR(runner.getRobotPose().theta, pi / 36.0, tolerance);
+        EXPECT_EQ(stateAt(runner, 22, 5), CellState::Free);
     }
 
     TEST(SimulationRunnerScanTests, CompletesOneFullTurnAndStops){
         SimulationRunner runner(makeRoom());
         runner.startScan();
 
-        EXPECT_EQ(runScan(runner), 180);
+        EXPECT_EQ(runScan(runner), 72);
 
         EXPECT_EQ(runner.getScanStatus(), ScanStatus::Complete);
         EXPECT_EQ(runner.getControlMode(), ControlMode::Idle);
@@ -105,13 +105,13 @@ namespace robot_simulation{
         SimulationRunner runner(makeRoom(0.5));
         runner.startScan();
 
-        EXPECT_EQ(runScan(runner), 180);
+        EXPECT_EQ(runScan(runner), 72);
 
         expectSameHeading(runner.getRobotPose().theta, 0.5);
-        EXPECT_EQ(stateAt(runner, 32, 18), CellState::Occupied);
-        EXPECT_EQ(stateAt(runner, -14, 32), CellState::Occupied);
-        EXPECT_EQ(stateAt(runner, -33, -17), CellState::Occupied);
-        EXPECT_EQ(stateAt(runner, 21, -33), CellState::Occupied);
+        EXPECT_EQ(stateAt(runner, 32, 2), CellState::Occupied);
+        EXPECT_EQ(stateAt(runner, 2, 32), CellState::Occupied);
+        EXPECT_EQ(stateAt(runner, -33, 2), CellState::Occupied);
+        EXPECT_EQ(stateAt(runner, 2, -33), CellState::Occupied);
     }
 
     TEST(SimulationRunnerScanTests, CanScanAgainAfterCompleting){
@@ -122,8 +122,36 @@ namespace robot_simulation{
         runner.startScan();
 
         EXPECT_EQ(runner.getScanStatus(), ScanStatus::Scanning);
-        EXPECT_EQ(runScan(runner), 180);
+        EXPECT_EQ(runScan(runner), 72);
         EXPECT_EQ(runner.getScanStatus(), ScanStatus::Complete);
+    }
+
+    TEST(SimulationRunnerScanTests, ScanLeavesNoFalseObstaclesInOpenSpace){
+        SimulationRunner runner(makeRoom());
+        runner.startScan();
+        runScan(runner);
+
+        for (int column = -25; column < 25; ++column){
+            for (int row = -25; row < 25; ++row){
+                ASSERT_EQ(stateAt(runner, column, row), CellState::Free)
+                    << "column " << column << " row " << row;
+            }
+        }
+    }
+
+    TEST(SimulationRunnerScanTests, ScansWithASingleSensorMountedSideways){
+        SceneConfig config = makeRoom();
+        config.sensor_mounts = {{0.0, 0.0, pi / 2.0}};
+        SimulationRunner runner(config);
+        runner.startScan();
+
+        EXPECT_EQ(runScan(runner), 72);
+
+        EXPECT_EQ(runner.getScanStatus(), ScanStatus::Complete);
+        EXPECT_EQ(stateAt(runner, 32, 2), CellState::Occupied);
+        EXPECT_EQ(stateAt(runner, 2, 32), CellState::Occupied);
+        EXPECT_EQ(stateAt(runner, -33, 2), CellState::Occupied);
+        EXPECT_EQ(stateAt(runner, 2, -33), CellState::Occupied);
     }
 
     TEST(SimulationRunnerScanTests, RejectsAResolutionDifferentFromTheExistingMap){
@@ -190,7 +218,7 @@ namespace robot_simulation{
         EXPECT_THROW(runner.setManualVelocity({1.0, 0.0}), std::logic_error);
 
         EXPECT_EQ(runner.getControlMode(), ControlMode::Scanning);
-        EXPECT_EQ(runScan(runner), 180);
+        EXPECT_EQ(runScan(runner), 72);
         EXPECT_EQ(runner.getScanStatus(), ScanStatus::Complete);
         EXPECT_NEAR(runner.getRobotPose().x, 0.25, tolerance);
         EXPECT_EQ(stateAt(runner, 2, 32), CellState::Occupied);
@@ -205,7 +233,7 @@ namespace robot_simulation{
         EXPECT_EQ(runner.getControlMode(), ControlMode::Scanning);
         EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::Idle);
         EXPECT_TRUE(runner.getNavigationPath().empty());
-        EXPECT_EQ(runScan(runner), 180);
+        EXPECT_EQ(runScan(runner), 72);
         EXPECT_EQ(runner.getScanStatus(), ScanStatus::Complete);
         EXPECT_EQ(stateAt(runner, 2, 32), CellState::Occupied);
     }
@@ -231,7 +259,7 @@ namespace robot_simulation{
         runner.startScan();
 
         EXPECT_EQ(runner.getScanStatus(), ScanStatus::Scanning);
-        EXPECT_EQ(runScan(runner), 180);
+        EXPECT_EQ(runScan(runner), 72);
     }
 
     TEST(SimulationRunnerScanTests, StopAfterACompletedScanKeepsItComplete){
@@ -250,7 +278,7 @@ namespace robot_simulation{
         SimulationRunner runner(config);
         runner.startScan();
 
-        EXPECT_LT(runScan(runner), 180);
+        EXPECT_LT(runScan(runner), 72);
 
         EXPECT_TRUE(runner.isStopped());
         EXPECT_EQ(runner.getScanStatus(), ScanStatus::Blocked);
@@ -260,16 +288,15 @@ namespace robot_simulation{
 
     TEST(SimulationRunnerScanTests, FullMapFailsTheScanAndKeepsTheMap){
         SimulationRunner runner(SceneConfig{
-            {3000.0, 3000.0},
-            {{0.0, 0.0, 0.0}, {1.0, 1.0}, {0.0, 0.0}},
+            {4000.0, 4000.0},
+            {{0.0, 0.0, 0.0}, {1.0, 1.0}, {5.0, 0.0}},
             {},
             0.5,
             3,
             {0.0, 0.0, 0.2}
         });
         runner.observe(0.1);
-        runner.setManualVelocity({5.0, 0.0});
-        for (int step = 0; step < 400; ++step){
+        for (int step = 0; step < 600; ++step){
             ASSERT_TRUE(runner.update().step_accepted);
         }
         runner.stop();
@@ -278,7 +305,7 @@ namespace robot_simulation{
         int steps = 0;
         ASSERT_NO_THROW(steps = runScan(runner));
 
-        EXPECT_LT(steps, 180);
+        EXPECT_LT(steps, 72);
         EXPECT_EQ(runner.getScanStatus(), ScanStatus::Failed);
         EXPECT_EQ(runner.getControlMode(), ControlMode::Idle);
         EXPECT_FALSE(runner.isStopped());

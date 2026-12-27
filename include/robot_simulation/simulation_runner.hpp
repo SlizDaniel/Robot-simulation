@@ -17,8 +17,8 @@ namespace robot_simulation {
 
     struct ScanSettings{
         double resolution = 0.1;
-        double sample_angle = pi/90.0;
-        double angular_speed = pi/2;
+        double sample_angle = pi/36.0;
+        double angular_speed = pi/3;
     };
 
     class SimulationRunner{

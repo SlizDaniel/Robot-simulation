@@ -1,12 +1,18 @@
 #include <robot_simulation/occupancy_mapper.hpp>
 #include <robot_simulation/geometry.hpp>
+#include <robot_simulation/math_constants.hpp>
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace robot_simulation{
+    namespace{
+        constexpr int occupied_evidence = 2;
+        constexpr int free_evidence = -1;
+    }
+
     void OccupancyMapper::integrate(ObservedGrid& grid,
         const MappingMeasurement& measurement) const{
         if (measurement.status == MeasurementStatus::Invalid){
@@ -17,134 +23,92 @@ namespace robot_simulation{
             throw std::invalid_argument("Invalid measurement status");
         }
         const Pose pose = measurement.sensor_pose;
+        const bool hit = measurement.status == MeasurementStatus::Hit;
         if (!std::isfinite(pose.x) || !std::isfinite(pose.y) ||
             !std::isfinite(pose.theta) ||
             !std::isfinite(measurement.min_range) || measurement.min_range < 0.0 ||
             !std::isfinite(measurement.max_range) ||
             measurement.max_range <= measurement.min_range ||
-            (measurement.status == MeasurementStatus::Hit &&
-                (!std::isfinite(measurement.distance) ||
+            !std::isfinite(measurement.field_of_view) ||
+            measurement.field_of_view <= 0.0 || measurement.field_of_view > pi ||
+            (hit && (!std::isfinite(measurement.distance) ||
                     measurement.distance < measurement.min_range ||
                     measurement.distance > measurement.max_range))){
             throw std::invalid_argument("Invalid mapping measurement");
         }
 
-        const double range = measurement.status == MeasurementStatus::Hit ?
-            measurement.distance : measurement.max_range;
-        const double direction_x = std::cos(pose.theta);
-        const double direction_y = std::sin(pose.theta);
-        const auto pointAt = [&](double distance){
-            const double x = static_cast<double>(
-                static_cast<long double>(pose.x) + distance *
-                    static_cast<long double>(direction_x));
-            const double y = static_cast<double>(
-                static_cast<long double>(pose.y) + distance *
-                    static_cast<long double>(direction_y));
-            if (!std::isfinite(x) || !std::isfinite(y)){
-                throw std::out_of_range("Mapping beam endpoint is not finite");
-            }
-            return Point{x, y};
-        };
+        const double half_angle = measurement.field_of_view / 2.0;
+        const double tolerance = grid.getResolution() * std::sqrt(0.5);
+        const double free_limit = hit ? measurement.distance - tolerance : measurement.max_range;
+        const double reach = hit ? measurement.distance : measurement.max_range;
 
-        const Point start = pointAt(measurement.min_range);
-        const Point end = pointAt(range);
-        GridCell cell = grid.getCellId(start);
-        const GridCell endpoint = grid.getCellId(end);
-        const GridCell minimum{
-            std::min(cell.column, endpoint.column),
-            std::min(cell.row, endpoint.row)
-        };
-        const GridCell maximum{
-            std::max(cell.column, endpoint.column),
-            std::max(cell.row, endpoint.row)
-        };
+        std::vector<double> angles{pose.theta - half_angle, pose.theta + half_angle};
+        for (int quarter = 0; quarter < 4; ++quarter){
+            const double axis = quarter * pi / 2.0;
+            if (std::abs(std::remainder(axis - pose.theta, 2.0 * pi)) < half_angle){
+                angles.push_back(axis);
+            }
+        }
+        Point lower_left{pose.x, pose.y};
+        Point upper_right = lower_left;
+        for (const double angle : angles){
+            const double x = pose.x + reach * std::cos(angle);
+            const double y = pose.y + reach * std::sin(angle);
+            lower_left.x = std::min(lower_left.x, x);
+            lower_left.y = std::min(lower_left.y, y);
+            upper_right.x = std::max(upper_right.x, x);
+            upper_right.y = std::max(upper_right.y, y);
+        }
+        const GridCell minimum = grid.getCellId({lower_left.x - tolerance, lower_left.y - tolerance});
+        const GridCell maximum = grid.getCellId({upper_right.x + tolerance, upper_right.y + tolerance});
         const long long columns = static_cast<long long>(maximum.column) -
             minimum.column + 1;
         const long long rows = static_cast<long long>(maximum.row) -
             minimum.row + 1;
         if (columns > static_cast<long long>(grid.getMaxCells()) ||
             rows > static_cast<long long>(grid.getMaxCells()) / columns){
-            throw std::length_error("Mapping beam exceeds grid cell limit");
+            throw std::length_error("Mapping cone exceeds grid cell limit");
         }
 
-        std::vector<GridCell> free_cells;
-        const long double length = static_cast<long double>(range) -
-            measurement.min_range;
-        if (length > 0.0L){
-            const Point origin = grid.getReferenceOrigin();
-            const long double resolution = grid.getResolution();
-            const long double infinity = std::numeric_limits<long double>::infinity();
-            const int step_x = direction_x > 0.0 ? 1 : -1;
-            const int step_y = direction_y > 0.0 ? 1 : -1;
-            long double next_x = direction_x == 0.0 ? infinity :
-                (static_cast<long double>(origin.x) +
-                    (static_cast<long double>(cell.column) +
-                        (step_x > 0 ? 1.0L : 0.0L)) * resolution - start.x) /
-                    direction_x;
-            long double next_y = direction_y == 0.0 ? infinity :
-                (static_cast<long double>(origin.y) +
-                    (static_cast<long double>(cell.row) +
-                        (step_y > 0 ? 1.0L : 0.0L)) * resolution - start.y) /
-                    direction_y;
-            next_x = std::max(next_x, 0.0L);
-            next_y = std::max(next_y, 0.0L);
-            const long double cell_x = direction_x == 0.0 ? infinity :
-                resolution / std::abs(direction_x);
-            const long double cell_y = direction_y == 0.0 ? infinity :
-                resolution / std::abs(direction_y);
-            long double traveled = 0.0L;
-
-            while (true){
-                if (cell.column == endpoint.column){
-                    next_x = infinity;
+        const double cosine = std::cos(pose.theta);
+        const double sine = std::sin(pose.theta);
+        std::vector<std::pair<GridCell, int>> evidence;
+        GridCell first = maximum;
+        GridCell last = minimum;
+        for (long long row = minimum.row; row <= maximum.row; ++row){
+            for (long long column = minimum.column; column <= maximum.column; ++column){
+                const GridCell cell{static_cast<int>(column), static_cast<int>(row)};
+                const Point center = grid.getCellCentre(cell);
+                const double dx = center.x - pose.x;
+                const double dy = center.y - pose.y;
+                const double forward = cosine * dx + sine * dy;
+                const double side = cosine * dy - sine * dx;
+                if (std::abs(std::atan2(side, forward)) > half_angle &&
+                    (forward < 0.0 || std::abs(side) > tolerance)){
+                    continue;
                 }
-                if (cell.row == endpoint.row){
-                    next_y = infinity;
+                const double range = std::hypot(dx, dy);
+                if (hit && std::abs(range - measurement.distance) <= tolerance){
+                    evidence.push_back({cell, occupied_evidence});
                 }
-                const long double next = std::min(next_x, next_y);
-                if (next > traveled &&
-                    (measurement.status == MeasurementStatus::NoHit ||
-                        !(cell == endpoint))){
-                    free_cells.push_back(cell);
+                else if (range >= measurement.min_range && range < free_limit){
+                    evidence.push_back({cell, free_evidence});
                 }
-                if (next >= length){
-                    break;
+                else{
+                    continue;
                 }
-                const bool corner = std::isfinite(next_x) &&
-                    std::isfinite(next_y) &&
-                    std::abs(next_x - next_y) <=
-                        16.0L * std::numeric_limits<double>::epsilon() *
-                        std::max({1.0L, std::abs(next_x), std::abs(next_y)});
-                const bool cross_x = corner || next_x < next_y;
-                const bool cross_y = corner || next_y < next_x;
-                if (cross_x){
-                    const long long column = static_cast<long long>(cell.column) + step_x;
-                    if (column < minimum.column || column > maximum.column){
-                        throw std::out_of_range("Mapping beam left its endpoint bounds");
-                    }
-                    cell.column = static_cast<int>(column);
-                    next_x += cell_x;
-                }
-                if (cross_y){
-                    const long long row = static_cast<long long>(cell.row) + step_y;
-                    if (row < minimum.row || row > maximum.row){
-                        throw std::out_of_range("Mapping beam left its endpoint bounds");
-                    }
-                    cell.row = static_cast<int>(row);
-                    next_y += cell_y;
-                }
-                traveled = next;
+                first.column = std::min(first.column, cell.column);
+                first.row = std::min(first.row, cell.row);
+                last.column = std::max(last.column, cell.column);
+                last.row = std::max(last.row, cell.row);
             }
         }
-
-        grid.expandToInclude(minimum, maximum);
-        for (GridCell free_cell : free_cells){
-            if (grid.getCellState(free_cell) == CellState::Unknown){
-                grid.setCellState(free_cell, CellState::Free);
-            }
+        if (evidence.empty()){
+            return;
         }
-        if (measurement.status == MeasurementStatus::Hit){
-            grid.setCellState(endpoint, CellState::Occupied);
+        grid.expandToInclude(first, last);
+        for (const auto& [cell, weight] : evidence){
+            grid.addEvidence(cell, weight);
         }
     }
 
