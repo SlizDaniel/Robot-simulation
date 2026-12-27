@@ -39,6 +39,7 @@ add_library(robot_simulator
     src/distance_sensors_front_setup.cpp
     src/scene_config.cpp
     src/simulation_runner.cpp
+    src/rotation_scan.cpp
 )
 
 target_link_libraries(robot_simulator
@@ -88,7 +89,9 @@ add_executable(robot_simulator_tests
     tests/avoid_obstacles_controller_tests.cpp
     tests/distance_sensors_front_setup_tests.cpp
     tests/scene_config_tests.cpp
-    tests/simulation_runner_tests.cpp)
+    tests/simulation_runner_tests.cpp
+    tests/rotation_scan_tests.cpp
+    tests/simulation_runner_scan_tests.cpp)
 
 target_link_libraries(robot_simulator_tests
     PRIVATE
