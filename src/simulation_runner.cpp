@@ -48,6 +48,12 @@ namespace robot_simulation{
         Velocity manual_velocity{};
         std::optional<RotationScan> scan;
         bool stopped = false;
+        struct RouteInfo{
+            MapSource source = MapSource::GroundTruth;
+            double safety_margin = 0.0;
+            std::size_t checked_revision = 0;
+        };
+        RouteInfo route;
 
         explicit Session (const SceneConfig& config):
         environment(config.environment_size),
@@ -299,8 +305,8 @@ namespace robot_simulation{
                 session_->robot.stop();
             }
         }
-        if(update.step_accepted && session_->control_mode == ControlMode::Manual 
-            && session_->observed_grid){
+        if(update.step_accepted && (session_->control_mode == ControlMode::Manual || 
+            session_->control_mode == ControlMode::Navigation) && session_->observed_grid){
             OccupancyMapper mapper;
             for(std::size_t id = 0; id <= session_->robot.getDistanceSensors().size()-1; id++){
                 try{
@@ -310,7 +316,24 @@ namespace robot_simulation{
                 catch(const std::length_error &){}
             }
         }
-
+        if(update.step_accepted && session_->route.source == MapSource::Observed && 
+            session_->navigation_status == NavigationStatus::FollowingPath && session_->observed_grid){
+                std::size_t current_revision = session_->observed_grid->getRevision();
+                if(session_->route.checked_revision != current_revision){
+                    session_->route.checked_revision = current_revision;
+                    OccupancyGrid occupancy_grid = OccupancyGrid::fromObservedGrid(*session_->observed_grid,
+                    session_->robot.getSize(), session_->route.safety_margin);
+                    for(std::size_t i = session_->next_waypoint; 
+                        i < session_->navigation_path.size(); i++){
+                        SquareId waypoint_id = occupancy_grid.getSquareId(session_->navigation_path[i]);
+                        if(occupancy_grid.isOccupied(waypoint_id)){
+                            session_->navigation_status = NavigationStatus::Blocked;
+                            session_->robot.stop();
+                            break;
+                        }
+                    }
+                }
+            }
         if (!update.step_accepted ||
             (session_->control_mode == ControlMode::Navigation &&
                 session_->navigation_status != NavigationStatus::FollowingPath)){
@@ -365,6 +388,12 @@ namespace robot_simulation{
         }
         waypoints.push_back(goal);
         session_->navigation_path = std::move(waypoints);
+        session_->route.source = map_source;
+        session_->route.safety_margin = safety_margin;
+        if(session_->observed_grid){
+            session_->route.checked_revision = session_->observed_grid->getRevision();
+        }
+
         session_->next_waypoint = 0;
         session_->navigation_steps = 0;
         session_->max_navigation_steps = max_steps;

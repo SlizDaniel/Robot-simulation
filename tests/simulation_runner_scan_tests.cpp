@@ -150,6 +150,28 @@ namespace robot_simulation{
                 expectPointNear(actual[i], expected[i]);
             }
         }
+
+        const Point thin_post{1.795, 0.045};
+        const Point behind_post{2.25, 0.05};
+
+        SceneConfig makePostScene(){
+            return {
+                {20.0, 20.0},
+                {{0.05, 0.05, 0.0}, {0.3, 0.3}, {2.0, 0.0}},
+                {{{1.8, 0.05, 0.0}, {0.02, 0.02}}},
+                0.5,
+                3,
+                {0.0, 0.0, 0.2}
+            };
+        }
+
+        void driveUntilBlocked(SimulationRunner& runner){
+            scanFully(runner);
+            ASSERT_EQ(observedAt(runner, thin_post), CellState::Free);
+            navigateObserved(runner, behind_post);
+            followRoute(runner);
+            ASSERT_EQ(runner.getNavigationStatus(), NavigationStatus::Blocked);
+        }
     }
 
     TEST(SimulationRunnerScanTests, HasDocumentedDefaultSettings){
@@ -813,5 +835,150 @@ namespace robot_simulation{
 
         EXPECT_EQ(runner.getScanStatus(), ScanStatus::Scanning);
         EXPECT_EQ(runner.getControlMode(), ControlMode::Scanning);
+    }
+
+    TEST(SimulationRunnerScanTests, NavigationAddsNewSightingsToTheMap){
+        SimulationRunner runner(makePlanningRoom({0.25, 0.25, 0.0}));
+        runner.observe(0.1);
+        ASSERT_EQ(observedAt(runner, {0.25, 3.25}), CellState::Unknown);
+
+        runner.navigateTo({0.25, 2.05}, 100);
+        followRoute(runner);
+
+        expectReached(runner, {0.25, 2.05});
+        EXPECT_EQ(observedAt(runner, {0.25, 3.25}), CellState::Occupied);
+    }
+
+    TEST(SimulationRunnerScanTests, NavigationDoesNotCreateAMap){
+        SimulationRunner runner(makePlanningRoom({0.25, 0.25, 0.0}));
+        runner.navigateTo({2.05, 2.05}, 100);
+        followRoute(runner);
+
+        expectReached(runner, {2.05, 2.05});
+        EXPECT_THROW(runner.getObservedGrid(), std::logic_error);
+    }
+
+    TEST(SimulationRunnerScanTests, AThinPostFoundOnTheWayStopsTheRobot){
+        SimulationRunner runner(makePostScene());
+        driveUntilBlocked(runner);
+
+        EXPECT_FALSE(runner.isStopped());
+        EXPECT_EQ(runner.getControlMode(), ControlMode::Idle);
+        EXPECT_DOUBLE_EQ(runner.getRobotVelocity().linear_velocity, 0.0);
+        EXPECT_DOUBLE_EQ(runner.getRobotVelocity().angular_velocity, 0.0);
+        EXPECT_LT(runner.getRobotPose().x, 1.64);
+    }
+
+    TEST(SimulationRunnerScanTests, TheRobotStaysPutAfterABlockedRoute){
+        SimulationRunner runner(makePostScene());
+        driveUntilBlocked(runner);
+        const Pose pose = runner.getRobotPose();
+
+        for (int step = 0; step < 5; ++step){
+            ASSERT_TRUE(runner.update().step_accepted);
+        }
+
+        EXPECT_NEAR(runner.getRobotPose().x, pose.x, tolerance);
+        EXPECT_NEAR(runner.getRobotPose().y, pose.y, tolerance);
+        expectSameHeading(runner.getRobotPose().theta, pose.theta);
+        EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::Blocked);
+    }
+
+    TEST(SimulationRunnerScanTests, ANewScanIsAcceptedAfterABlockedRoute){
+        SimulationRunner runner(makePostScene());
+        driveUntilBlocked(runner);
+
+        scanFully(runner);
+
+        EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::Idle);
+        EXPECT_FALSE(runner.isStopped());
+    }
+
+    TEST(SimulationRunnerScanTests, ANewGoalIsAcceptedAfterABlockedRoute){
+        SimulationRunner runner(makePostScene());
+        driveUntilBlocked(runner);
+
+        navigateObserved(runner, {0.05, 0.05});
+        followRoute(runner);
+
+        expectReached(runner, {0.05, 0.05});
+    }
+
+    TEST(SimulationRunnerScanTests, ManualControlWorksAfterABlockedRoute){
+        SimulationRunner runner(makePostScene());
+        driveUntilBlocked(runner);
+
+        EXPECT_NO_THROW(runner.setManualVelocity({-0.2, 0.0}));
+        EXPECT_TRUE(runner.update().step_accepted);
+        EXPECT_EQ(runner.getControlMode(), ControlMode::Manual);
+    }
+
+    TEST(SimulationRunnerScanTests, AGroundTruthRouteIsNotBlockedByTheObservedMap){
+        SimulationRunner runner(makePostScene());
+        scanFully(runner);
+
+        runner.navigateTo(behind_post, 200);
+        followRoute(runner);
+
+        expectReached(runner, behind_post);
+    }
+
+    TEST(SimulationRunnerScanTests, AGroundTruthRouteAfterAnObservedOneIsNotRechecked){
+        SimulationRunner runner(makePostScene());
+        scanFully(runner);
+        navigateObserved(runner, {0.05, 0.05});
+        runner.stop();
+
+        runner.navigateTo(behind_post, 200);
+        followRoute(runner);
+
+        expectReached(runner, behind_post);
+    }
+
+    TEST(SimulationRunnerScanTests, ARejectedGoalDoesNotTurnOffTheRecheck){
+        SimulationRunner runner(makePostScene());
+        scanFully(runner);
+        navigateObserved(runner, behind_post);
+
+        EXPECT_THROW(runner.navigateTo({1.8, 0.05}, 200), std::invalid_argument);
+        followRoute(runner);
+
+        EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::Blocked);
+        EXPECT_FALSE(runner.isStopped());
+    }
+
+    TEST(SimulationRunnerScanTests, NavigationContinuesWhenTheMapIsFull){
+        SimulationRunner runner(SceneConfig{
+            {100.0, 100.0},
+            {{0.5, 0.5, 0.0}, {2.0, 2.0}, {2.0, 0.0}},
+            {},
+            1.0,
+            3,
+            {0.0, 0.0, 0.2}
+        });
+        runner.observe(0.0043);
+        const std::size_t revision = runner.getObservedGrid().getRevision();
+        runner.navigateTo({0.5, 10.5}, 100);
+
+        SimulationUpdate update{};
+        ASSERT_NO_THROW(update = runner.update());
+
+        EXPECT_TRUE(update.step_accepted);
+        EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::FollowingPath);
+        EXPECT_EQ(runner.getObservedGrid().getRevision(), revision);
+    }
+
+    TEST(SimulationRunnerScanTests, TheRecheckKeepsTheRoutesSafetyMargin){
+        SceneConfig config = makePostScene();
+        config.obstacles = {{{1.75, 0.2, 0.0}, {0.02, 0.02}}};
+        const Point goal{2.6, 0.05};
+
+        SimulationRunner runner(config);
+        scanFully(runner);
+        navigateObserved(runner, goal, 0.3);
+        followRoute(runner);
+
+        EXPECT_EQ(runner.getNavigationStatus(), NavigationStatus::Blocked);
+        EXPECT_FALSE(runner.isStopped());
     }
 }
