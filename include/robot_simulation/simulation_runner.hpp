@@ -14,6 +14,7 @@ namespace robot_simulation {
     enum class ControlMode{Reactive, Manual, Navigation, Idle, Scanning};
     enum class NavigationStatus{Idle, FollowingPath, GoalReached, Blocked, Failed};
     enum class ScanStatus{Idle, Scanning, Complete, Cancelled, Blocked, Failed};
+    enum class MapSource{GroundTruth, Observed};
 
     struct ScanSettings{
         double resolution = 0.1;
@@ -46,7 +47,8 @@ namespace robot_simulation {
         const ObservedGrid& getObservedGrid() const;
 
         std::vector<Point> navigateTo(const Point& goal, int cells_per_side = 20,
-            double safety_margin = 0.0, std::size_t max_steps = 10000);
+            double safety_margin = 0.0, std::size_t max_steps = 10000, 
+            MapSource map_source = MapSource::GroundTruth);
 
         NavigationStatus getNavigationStatus() const;
 
