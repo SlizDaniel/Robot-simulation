@@ -1,8 +1,14 @@
 #include <gtest/gtest.h>
 #include <robot_simulation/simulation_runner.hpp>
 #include <robot_simulation/math_constants.hpp>
+#include <robot_simulation/occupancy_grid.hpp>
+#include <robot_simulation/path_planner.hpp>
+#include <robot_simulation/environment.hpp>
+#include <robot_simulation/obstacle.hpp>
+#include <robot_simulation/robot.hpp>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 #include "helpers.hpp"
 
 namespace robot_simulation{
@@ -39,6 +45,77 @@ namespace robot_simulation{
         void expectSameHeading(double actual, double expected){
             EXPECT_NEAR(std::cos(actual), std::cos(expected), tolerance);
             EXPECT_NEAR(std::sin(actual), std::sin(expected), tolerance);
+        }
+
+        SceneConfig makePlanningRoom(const Pose& start, const std::vector<ObstacleConfig>& extra = {}){
+            SceneConfig config = makeRoom();
+            config.robot.pose = start;
+            config.robot.size = {0.3, 0.3};
+            config.obstacles.insert(config.obstacles.end(), extra.begin(), extra.end());
+            return config;
+        }
+
+        void scanFully(SimulationRunner& runner){
+            runner.startScan();
+            runScan(runner);
+            ASSERT_EQ(runner.getScanStatus(), ScanStatus::Complete);
+        }
+
+        void drive(SimulationRunner& runner, const Velocity& velocity, int steps){
+            runner.setManualVelocity(velocity);
+            for (int step = 0; step < steps; ++step){
+                ASSERT_TRUE(runner.update().step_accepted);
+            }
+            runner.stop();
+        }
+
+        CellState observedAt(const SimulationRunner& runner, const Point& point){
+            return runner.getObservedGrid().getCellState(runner.getObservedGrid().getCellId(point));
+        }
+
+        OccupancyGrid planningGrid(const SimulationRunner& runner, double safety_margin = 0.0){
+            return OccupancyGrid::fromObservedGrid(runner.getObservedGrid(),
+                runner.getSceneConfig().robot.size, safety_margin);
+        }
+
+        std::vector<SquareId> planTo(const SimulationRunner& runner, const Point& goal,
+            double safety_margin = 0.0){
+            const OccupancyGrid grid = planningGrid(runner, safety_margin);
+            const Pose pose = runner.getRobotPose();
+            return planPath(grid, grid.getSquareId({pose.x, pose.y}), grid.getSquareId(goal));
+        }
+
+        void expectSafePath(const SimulationRunner& runner, const Point& goal){
+            const SceneConfig config = runner.getSceneConfig();
+            const OccupancyGrid grid = planningGrid(runner);
+            const std::vector<SquareId> path = planTo(runner, goal);
+            ASSERT_FALSE(path.empty());
+            const Pose pose = runner.getRobotPose();
+            EXPECT_EQ(path.front(), grid.getSquareId({pose.x, pose.y}));
+            EXPECT_EQ(path.back(), grid.getSquareId(goal));
+
+            Environment environment(config.environment_size);
+            for (const ObstacleConfig& obstacle : config.obstacles){
+                environment.addObstacle(Obstacle(obstacle.pose, obstacle.size));
+            }
+            for (std::size_t i = 0; i < path.size(); ++i){
+                const Point center = grid.getSquareCentre(path[i]);
+                ASSERT_EQ(observedAt(runner, center), CellState::Free);
+                for (int turn = 0; turn < 16; ++turn){
+                    const Robot robot({center.x, center.y, turn * pi / 8.0}, {}, config.robot.size);
+                    ASSERT_TRUE(environment.isRobotInside(robot))
+                        << "x " << center.x << " y " << center.y;
+                    ASSERT_FALSE(environment.collides(robot))
+                        << "x " << center.x << " y " << center.y;
+                }
+                if (i > 0){
+                    const int dx = static_cast<int>(path[i].first) -
+                        static_cast<int>(path[i - 1].first);
+                    const int dy = static_cast<int>(path[i].second) -
+                        static_cast<int>(path[i - 1].second);
+                    ASSERT_EQ(std::abs(dx) + std::abs(dy), 1);
+                }
+            }
         }
     }
 
@@ -316,5 +393,170 @@ namespace robot_simulation{
         expectSameHeading(runner.getRobotPose().theta, heading);
         EXPECT_EQ(runner.getObservedGrid().getRevision(), revision);
         EXPECT_EQ(stateAt(runner, 0, 0), CellState::Free);
+    }
+
+    TEST(SimulationRunnerScanTests, ThereIsNoMapToPlanOnBeforeAScan){
+        SimulationRunner runner(makePlanningRoom({0.25, 0.25, 0.0}));
+
+        EXPECT_THROW(planTo(runner, {2.05, 2.05}), std::logic_error);
+    }
+
+    TEST(SimulationRunnerScanTests, PlansSafePathsToVisibleGoals){
+        SimulationRunner runner(makePlanningRoom({0.25, 0.25, 0.0}));
+        scanFully(runner);
+
+        expectSafePath(runner, {2.05, 2.05});
+        expectSafePath(runner, {-2.05, 2.05});
+        expectSafePath(runner, {-2.05, -2.05});
+        expectSafePath(runner, {2.05, -2.05});
+        EXPECT_EQ(planTo(runner, {0.25, 0.25}).size(), 1U);
+    }
+
+    TEST(SimulationRunnerScanTests, PlansAroundAnObstacle){
+        SimulationRunner runner(makePlanningRoom({-1.45, 0.25, 0.0},
+            {{{0.0, 0.25, 0.0}, {0.6, 0.6}}}));
+        scanFully(runner);
+
+        expectSafePath(runner, {-1.45, 1.55});
+        expectSafePath(runner, {0.05, 1.55});
+    }
+
+    TEST(SimulationRunnerScanTests, PlansInOpenSpaceWithoutSeeingAnyWall){
+        const SceneConfig config{
+            {20.0, 20.0},
+            {{-4.5, 0.5, 0.0}, {0.2, 0.2}, {2.0, 0.0}},
+            {{{0.0, 0.0, 0.0}, {1.0, 1.0}}},
+            0.5,
+            3,
+            {0.0, 0.0, 0.2}
+        };
+        SimulationRunner runner(config);
+        scanFully(runner);
+
+        expectSafePath(runner, {-2.05, 0.55});
+        expectSafePath(runner, {-4.45, 3.05});
+        EXPECT_THROW(planTo(runner, {4.55, 0.55}), std::out_of_range);
+    }
+
+    TEST(SimulationRunnerScanTests, RejectsAnUnseenGoalBehindAnObstacle){
+        SimulationRunner runner(makePlanningRoom({-1.45, 0.25, 0.0},
+            {{{0.0, 0.25, 0.0}, {0.6, 0.6}}}));
+        scanFully(runner);
+        ASSERT_EQ(observedAt(runner, {0.85, 0.25}), CellState::Unknown);
+
+        EXPECT_THROW(planTo(runner, {0.85, 0.25}), std::invalid_argument);
+    }
+
+    TEST(SimulationRunnerScanTests, RejectsAGoalOnAnObstacleSurface){
+        SimulationRunner runner(makePlanningRoom({0.25, 0.25, 0.0}));
+        scanFully(runner);
+        ASSERT_EQ(observedAt(runner, {3.25, 0.25}), CellState::Occupied);
+
+        EXPECT_THROW(planTo(runner, {3.25, 0.25}), std::invalid_argument);
+    }
+
+    TEST(SimulationRunnerScanTests, RejectsAGoalOutsideTheMap){
+        SimulationRunner runner(makePlanningRoom({0.25, 0.25, 0.0}));
+        scanFully(runner);
+
+        EXPECT_THROW(planTo(runner, {8.05, 8.05}), std::out_of_range);
+        EXPECT_THROW(planTo(runner, {-8.05, 0.25}), std::out_of_range);
+    }
+
+    TEST(SimulationRunnerScanTests, RejectsASeenGoalWithoutEnoughClearance){
+        SimulationRunner runner(makePlanningRoom({0.25, 0.25, 0.0}));
+        scanFully(runner);
+        ASSERT_EQ(observedAt(runner, {2.95, 0.25}), CellState::Free);
+
+        EXPECT_THROW(planTo(runner, {2.95, 0.25}), std::invalid_argument);
+    }
+
+    TEST(SimulationRunnerScanTests, SafetyMarginRejectsAGoalNearAWall){
+        SimulationRunner runner(makePlanningRoom({0.25, 0.25, 0.0}));
+        scanFully(runner);
+
+        EXPECT_FALSE(planTo(runner, {2.55, 0.25}).empty());
+        EXPECT_THROW(planTo(runner, {2.55, 0.25}, 0.4), std::invalid_argument);
+        EXPECT_FALSE(planTo(runner, {1.55, 0.25}, 0.4).empty());
+    }
+
+    TEST(SimulationRunnerScanTests, RejectsPlanningWhenTheStartIsTooCloseToAWall){
+        SimulationRunner runner(makePlanningRoom({3.0, 0.25, 0.0}));
+        scanFully(runner);
+
+        EXPECT_THROW(planTo(runner, {0.25, 0.25}), std::invalid_argument);
+    }
+
+    TEST(SimulationRunnerScanTests, ACancelledScanIsNotEnoughToLeaveTheStart){
+        SimulationRunner runner(makePlanningRoom({0.25, 0.25, 0.0}));
+        runner.startScan();
+        for (int step = 0; step < 18; ++step){
+            ASSERT_TRUE(runner.update().step_accepted);
+        }
+        runner.stop();
+
+        EXPECT_THROW(planTo(runner, {2.05, 2.05}), std::invalid_argument);
+
+        scanFully(runner);
+        expectSafePath(runner, {2.05, 2.05});
+    }
+
+    TEST(SimulationRunnerScanTests, RescanningDoesNotBlockAPlannedRoute){
+        SimulationRunner runner(makePlanningRoom({-1.45, 0.25, 0.0},
+            {{{0.0, 0.25, 0.0}, {0.6, 0.6}}}));
+        scanFully(runner);
+        scanFully(runner);
+        scanFully(runner);
+
+        expectSafePath(runner, {0.05, 1.55});
+    }
+
+    TEST(SimulationRunnerScanTests, ScanningFromASecondPositionRevealsAHiddenGoal){
+        SimulationRunner runner(makePlanningRoom({-1.45, 0.25, 0.0},
+            {{{0.0, 0.25, 0.0}, {0.6, 0.6}}}));
+        scanFully(runner);
+        ASSERT_EQ(observedAt(runner, {1.15, 0.25}), CellState::Unknown);
+
+        drive(runner, {0.0, pi}, 1);
+        drive(runner, {1.0, 0.0}, 3);
+        drive(runner, {0.0, -pi}, 1);
+        drive(runner, {1.0, 0.0}, 5);
+        scanFully(runner);
+
+        expectSafePath(runner, {1.15, 0.25});
+        expectSafePath(runner, {-1.45, 0.25});
+    }
+
+    TEST(SimulationRunnerScanTests, AGapNarrowerThanTheClearanceHasNoPath){
+        SimulationRunner runner(makePlanningRoom({-1.45, 0.05, 0.0}, {
+            {{0.0, 1.5, 0.0}, {2.5, 0.2}},
+            {{0.0, -1.5, 0.0}, {2.5, 0.2}}
+        }));
+        scanFully(runner);
+        drive(runner, {1.0, 0.0}, 6);
+        scanFully(runner);
+
+        EXPECT_TRUE(planTo(runner, {-1.45, 0.05}).empty());
+    }
+
+    TEST(SimulationRunnerScanTests, AGapWiderThanTheClearanceHasAPath){
+        SimulationRunner runner(makePlanningRoom({-1.45, 0.05, 0.0}, {
+            {{0.0, 2.15, 0.0}, {2.5, 0.2}},
+            {{0.0, -2.15, 0.0}, {2.5, 0.2}}
+        }));
+        scanFully(runner);
+        drive(runner, {1.0, 0.0}, 6);
+        scanFully(runner);
+
+        expectSafePath(runner, {-1.45, 0.05});
+    }
+
+    TEST(SimulationRunnerScanTests, TheSameScanGivesTheSamePath){
+        SimulationRunner first(makePlanningRoom({0.25, 0.25, 0.0}));
+        SimulationRunner second(makePlanningRoom({0.25, 0.25, 0.0}));
+        scanFully(first);
+        scanFully(second);
+
+        EXPECT_EQ(planTo(first, {2.05, 2.05}), planTo(second, {2.05, 2.05}));
     }
 }
