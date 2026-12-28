@@ -320,7 +320,7 @@ namespace robot_simulation{
     }
 
     std::vector<Point> SimulationRunner::navigateTo(const Point& goal, int cells_per_side,
-        double safety_margin, std::size_t max_steps){
+        double safety_margin, std::size_t max_steps, MapSource map_source){
         if (session_->stopped){
             throw std::logic_error("Session stopped! Reset required.");
         }
@@ -333,7 +333,15 @@ namespace robot_simulation{
         if (max_steps == 0 || max_steps > 1000000){
             throw std::invalid_argument("Navigation step limit must be between 1 and 1000000");
         }
-        if (!session_->occupancy_grid || session_->grid_cells_per_side != cells_per_side ||
+        std::optional<OccupancyGrid> observed_snapshot;
+        if (map_source == MapSource::Observed){
+            if(!session_->observed_grid){
+                throw std::logic_error("No observed map exists");
+            }
+            observed_snapshot = OccupancyGrid::fromObservedGrid(*session_->observed_grid,
+                session_->robot.getSize(), safety_margin);
+        }
+        else if (!session_->occupancy_grid || session_->grid_cells_per_side != cells_per_side ||
             session_->grid_safety_margin != safety_margin){
             OccupancyGrid rebuilt(session_->environment, session_->robot,
                 cells_per_side, safety_margin);
@@ -341,7 +349,8 @@ namespace robot_simulation{
             session_->grid_cells_per_side = cells_per_side;
             session_->grid_safety_margin = safety_margin;
         }
-        const OccupancyGrid& grid = *session_->occupancy_grid;
+        const OccupancyGrid& grid = observed_snapshot ?
+            *observed_snapshot : *session_->occupancy_grid;
         const Pose pose = session_->robot.getPose();
         const SquareId start = grid.getSquareId({pose.x, pose.y});
         const SquareId destination = grid.getSquareId(goal);
