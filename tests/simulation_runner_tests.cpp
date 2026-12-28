@@ -190,6 +190,41 @@ TEST(SimulationRunnerTests, FootprintBeyondTheCellLimitKeepsTheStepAndTheMap){
     EXPECT_EQ(runner.getObservedGrid().getColumnCount(), columns);
 }
 
+TEST(SimulationRunnerTests, AcceptedManualStepMapsWhatTheSensorSees){
+    SimulationRunner runner(makeConfig());
+    runner.observe(0.5);
+    ASSERT_EQ(runner.getObservedGrid().getCellState({8, 0}), CellState::Unknown);
+
+    runner.setManualVelocity({1.0, 0.0});
+    ASSERT_TRUE(runner.update().step_accepted);
+
+    EXPECT_EQ(runner.getObservedGrid().getCellState({8, 0}), CellState::Free);
+}
+
+TEST(SimulationRunnerTests, ManualTurnRevealsANewDirection){
+    SimulationRunner runner(makeConfig());
+    runner.observe(0.5);
+    ASSERT_EQ(runner.getObservedGrid().getCellState({0, 6}), CellState::Unknown);
+
+    runner.setManualVelocity({0.0, pi});
+    ASSERT_TRUE(runner.update().step_accepted);
+
+    EXPECT_EQ(runner.getObservedGrid().getCellState({0, 6}), CellState::Free);
+}
+
+TEST(SimulationRunnerTests, ManualStepMapsWithBothSideSensors){
+    SimulationRunner runner(makeConfig());
+    runner.observe(0.5);
+    ASSERT_EQ(runner.getObservedGrid().getCellState({4, 4}), CellState::Unknown);
+    ASSERT_EQ(runner.getObservedGrid().getCellState({4, -5}), CellState::Unknown);
+
+    runner.setManualVelocity({0.5, 0.0});
+    ASSERT_TRUE(runner.update().step_accepted);
+
+    EXPECT_EQ(runner.getObservedGrid().getCellState({4, 4}), CellState::Free);
+    EXPECT_EQ(runner.getObservedGrid().getCellState({4, -5}), CellState::Free);
+}
+
 TEST(SimulationRunnerTests, ManualStepDoesNotCreateAnObservedMap){
     SimulationRunner runner(makeConfig());
     runner.setManualVelocity({1.0, 0.0});
@@ -206,6 +241,25 @@ TEST(SimulationRunnerTests, ReactiveStepDoesNotMeasure){
     ASSERT_TRUE(runner.update().step_accepted);
 
     EXPECT_EQ(runner.getObservedGrid().getCellState({8, 0}), CellState::Unknown);
+}
+
+TEST(SimulationRunnerTests, ManualDrivingContinuesWhenTheMapIsFull){
+    SimulationRunner runner(makeConfig());
+    runner.observe(0.0043);
+    const std::size_t revision = runner.getObservedGrid().getRevision();
+    runner.setManualVelocity({0.0, pi});
+
+    SimulationUpdate update{};
+    ASSERT_NO_THROW(update = runner.update());
+
+    EXPECT_TRUE(update.step_accepted);
+    EXPECT_EQ(runner.getControlMode(), ControlMode::Manual);
+    EXPECT_EQ(runner.getObservedGrid().getRevision(), revision);
+
+    ASSERT_NO_THROW(update = runner.update());
+
+    EXPECT_TRUE(update.step_accepted);
+    EXPECT_GT(runner.getObservedGrid().getRevision(), revision);
 }
 
 TEST(SimulationRunnerTests, DescribesAndDrivesACustomSensorSetup){

@@ -299,6 +299,18 @@ namespace robot_simulation{
                 session_->robot.stop();
             }
         }
+        if(update.step_accepted && session_->control_mode == ControlMode::Manual 
+            && session_->observed_grid){
+            OccupancyMapper mapper;
+            for(std::size_t id = 0; id <= session_->robot.getDistanceSensors().size()-1; id++){
+                try{
+                    MappingMeasurement measurement = session_->simulation->getMappingMeasurement(id);
+                    mapper.integrate(*session_->observed_grid, measurement);
+                }
+                catch(const std::length_error &){}
+            }
+        }
+
         if (!update.step_accepted ||
             (session_->control_mode == ControlMode::Navigation &&
                 session_->navigation_status != NavigationStatus::FollowingPath)){
