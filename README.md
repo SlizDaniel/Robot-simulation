@@ -197,6 +197,7 @@ The server serves the browser UI and API on port 8080 by default:
 | `GET /api/simulation/config` | Current scene and attached sensor descriptions |
 | `GET /api/simulation/state` | Current simulation snapshot |
 | `GET /api/simulation/path` | Current navigation status and planned waypoints |
+| `GET /api/simulation/map` | Observed occupancy grid |
 | `GET /api/simulation/trajectory?from=0` | Recorded robot poses, in pages of up to 500 |
 | `POST /api/simulation/goal` | Plan and start navigation to a world-coordinate goal |
 | `POST /api/simulation/step` | Attempt one step |
@@ -218,11 +219,13 @@ The goal response contains `waypoints` (world-coordinate cell centers followed b
 
 `GET /path` returns the same `navigation` and `waypoints` shape as `/goal`, using the current status and active route. Before a goal or after reset, `waypoints` is empty. A rejected goal leaves the active route unchanged.
 
+`GET /map` returns the raw observed grid, without any inflation: `resolution` (cell side length), `origin` (`x` and `y` of the lower-left corner of the map), `width` and `height` in cells, `revision` (increases when the map changes), and `cells`. Cells are listed row by row, starting at the lowest `y`, with `-1` for unknown, `0` for free, and `100` for occupied. Before anything is mapped, `width`, `height`, and `revision` are 0, `cells` is empty, and `resolution` and `origin` are `null`. The request does not change the simulation. No endpoint creates a map yet, so the server currently always returns the empty form.
+
 `GET /trajectory` returns `poses` (`x`, `y`, `theta`), `from`, `next_index`, and `total_count`. The initial pose is at index 0; each accepted step appends one pose. Pass `?from=<next_index>` to fetch the next page, stopping when `next_index == total_count`. Each response contains at most 500 poses; `from` defaults to 0 and may equal `total_count` for an empty page. Invalid or out-of-range indices return HTTP 400. Reset or reinitialization starts a new trajectory at the initial pose.
 
 The navigation grid clips its final row when a rectangular scene does not divide evenly by the cell width. It applies the same conservative clearance to that row. The separate `Environment` collision grid still requires scene dimensions divisible by its grid size.
 
-`/config`, `/state`, `/path`, `/trajectory`, `/goal`, `/step`, and `/reset` return HTTP 409 until a scene is initialized. After a rejected step, `/step` returns 409 until reset or reinitialization. Sensor IDs in step results match the descriptions returned by `/config`. The server uses port 8080 by default; pass a port as its first argument to use another one.
+`/config`, `/state`, `/path`, `/map`, `/trajectory`, `/goal`, `/step`, and `/reset` return HTTP 409 until a scene is initialized. After a rejected step, `/step` returns 409 until reset or reinitialization. Sensor IDs in step results match the descriptions returned by `/config`. The server uses port 8080 by default; pass a port as its first argument to use another one.
 
 After navigation reaches `GoalReached` or `Failed`, `/step` returns HTTP 409 without advancing time or trajectory. Submit another `/goal` to start a new route, or use `/reset` to restore the initial scene.
 

@@ -54,6 +54,14 @@ namespace {
         snapshot["navigation"] = navigationToJson(runner);
         return snapshot.dump();
     }
+
+    std::string observedMapToJson(const robot_simulation::SimulationRunner& runner) {
+        try {
+            return robot_simulation::ObservedGridToJson(runner.getObservedGrid());
+        } catch (const std::logic_error&) {
+            return robot_simulation::ObservedGridToJson(robot_simulation::ObservedGrid(1.0));
+        }
+    }
 }
 
 int main(int argc, char* argv[]) {
@@ -137,6 +145,16 @@ int main(int argc, char* argv[]) {
                 return;
             }
             res.set_content(pathToJson(*state.runner).dump(), "application/json");
+        });
+
+        server.Get("/api/simulation/map", [&state](const httplib::Request&, httplib::Response& res) {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if (!state.runner) {
+                res.status = 409;
+                res.set_content(R"({"error":"Simulation is not initialized"})", "application/json");
+                return;
+            }
+            res.set_content(observedMapToJson(*state.runner), "application/json");
         });
 
         server.Get("/api/simulation/trajectory", [&state](const httplib::Request& req, httplib::Response& res) {

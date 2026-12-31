@@ -169,4 +169,33 @@ TEST(SceneConfigTests, SerializesAllStopReasons) {
         EXPECT_EQ(json_data.at("update").at("stop_reason"), expected_name);
     }
 }
+
+TEST(SceneConfigTests, SerializesEmptyObservedGrid) {
+    const ObservedGrid grid(0.1);
+
+    const json json_data = json::parse(ObservedGridToJson(grid));
+
+    EXPECT_TRUE(json_data.at("resolution").is_null());
+    EXPECT_TRUE(json_data.at("origin").is_null());
+    EXPECT_EQ(json_data.at("width"), 0U);
+    EXPECT_EQ(json_data.at("height"), 0U);
+    EXPECT_EQ(json_data.at("revision"), 0U);
+    EXPECT_EQ(json_data.at("cells"), json::array());
+}
+
+TEST(SceneConfigTests, SerializesObservedGridRowByRowFromTheLowerLeftCorner) {
+    ObservedGrid grid(0.5);
+    grid.setCellState({-2, -1}, CellState::Free);
+    grid.setCellState({0, 0}, CellState::Occupied);
+
+    const json json_data = json::parse(ObservedGridToJson(grid));
+
+    EXPECT_EQ(json_data.at("resolution"), 0.5);
+    EXPECT_EQ(json_data.at("origin").at("x"), -1.0);
+    EXPECT_EQ(json_data.at("origin").at("y"), -0.5);
+    EXPECT_EQ(json_data.at("width"), 3U);
+    EXPECT_EQ(json_data.at("height"), 2U);
+    EXPECT_EQ(json_data.at("revision"), grid.getRevision());
+    EXPECT_EQ(json_data.at("cells"), json::array({0, -1, -1, -1, -1, 100}));
+}
 }  // namespace robot_simulation
