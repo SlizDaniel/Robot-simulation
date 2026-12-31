@@ -70,7 +70,7 @@ async function initialize(page) {
   assert.equal(await page.locator('#metric-step').innerText(), '0');
 }
 
-test('smoke tests against the real C++ HTTP server', { timeout: 60000 }, async t => {
+test('smoke tests against the real C++ HTTP server', { timeout: 240000 }, async t => {
   const server = await startBackend();
   let browser;
   try {
@@ -212,6 +212,146 @@ test('smoke tests against the real C++ HTTP server', { timeout: 60000 }, async t
         assert.deepEqual(await (await fetch(`${baseUrl}/api/simulation/state`)).json(), stateBefore);
         assert.deepEqual(await page.evaluate(() => state.navigationPath), routeBefore.waypoints);
         assert.equal(await page.locator('#step').isDisabled(), false);
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    });
+
+    const serverState = async () => (await fetch(`${baseUrl}/api/simulation/state`)).json();
+    const text = (page, selector) => page.locator(selector).innerText();
+    const waitForRunState = (page, value) => page.waitForFunction(
+      expected => document.querySelector('#run-state').textContent === expected, value, { timeout: 40000 });
+    const screenPoint = async (page, world) => {
+      const box = await page.locator('#scene-canvas').boundingBox();
+      const point = await page.evaluate(target => worldToScreen(target), world);
+      return { x: box.x + point.x, y: box.y + point.y };
+    };
+    const initializeDefault = async page => {
+      await page.locator('#scene-file').setInputFiles(path.join(projectRoot, 'scenarios/defaul.json'));
+      await page.waitForFunction(() => document.querySelector('#message').textContent.includes('Wczytano projekt'));
+      await initialize(page);
+    };
+
+    await t.test('scan builds the robot map, which observed navigation can use', async () => {
+      const { page, errors } = await newPage(browser);
+      try {
+        await initializeDefault(page);
+        assert.equal(await text(page, '#metric-map'), 'brak');
+        await page.selectOption('#map-source', 'observed');
+        await page.locator('#goal-x').fill('-7');
+        await page.locator('#goal-y').fill('0');
+        await page.click('#navigate');
+        await page.waitForFunction(() => document.querySelector('#message').textContent.includes('No observed map exists'));
+        assert.equal(await page.locator('#step').isDisabled(), false);
+        await page.selectOption('#pace', '10');
+        await page.click('#tab-scan');
+        await page.click('#scan');
+        await page.waitForFunction(() => document.querySelector('#message').textContent.includes('Skan zakończony'),
+          null, { timeout: 40000 });
+        assert.equal((await serverState()).scan_status, 'Complete');
+        assert.equal(await text(page, '#metric-scan'), 'Zakończony');
+        const map = await (await fetch(`${baseUrl}/api/simulation/map`)).json();
+        assert.equal(await page.evaluate(() => state.map.revision), map.revision);
+        assert.match(await text(page, '#metric-map'), /komórek/);
+        await page.click('#tab-goal');
+        await page.click('#navigate');
+        await waitForRunState(page, 'Nawigacja');
+        await page.click('#start');
+        await waitForRunState(page, 'Cel osiągnięty');
+        await page.click('#reset');
+        await page.waitForFunction(() => document.querySelector('#metric-map').textContent === 'brak');
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    });
+
+    await t.test('clicking the canvas picks a goal and exploration reaches it', async () => {
+      const { page, errors } = await newPage(browser);
+      try {
+        await initializeDefault(page);
+        const target = await screenPoint(page, { x: -4, y: 1 });
+        await page.mouse.click(target.x, target.y);
+        assert.ok(Math.abs(Number(await page.locator('#goal-x').inputValue()) + 4) < 0.1);
+        assert.ok(Math.abs(Number(await page.locator('#goal-y').inputValue()) - 1) < 0.1);
+        await page.selectOption('#pace', '10');
+        await page.click('#explore');
+        await waitForRunState(page, 'Eksploracja');
+        assert.equal(await page.locator('#explore').isDisabled(), true);
+        await page.click('#pause');
+        await waitForRunState(page, 'Eksploracja · pauza');
+        await page.click('#start');
+        await page.waitForFunction(() => document.querySelector('#message').textContent.includes('cel osiągnięty'),
+          null, { timeout: 40000 });
+        const snapshot = await serverState();
+        assert.equal(snapshot.exploration_status, 'Reached');
+        assert.match(await text(page, '#metric-exploration'), /Cel osiągnięty · skany: \d+/);
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    });
+
+    await t.test('Stop cancels exploration', async () => {
+      const { page, errors } = await newPage(browser);
+      try {
+        await initializeDefault(page);
+        await page.locator('#goal-x').fill('12');
+        await page.locator('#goal-y').fill('0');
+        await page.click('#explore');
+        await page.waitForFunction(() => Number(document.querySelector('#metric-step').textContent) >= 3);
+        await page.click('#stop');
+        await page.waitForFunction(() => document.querySelector('#message').textContent === 'Robot zatrzymany.');
+        const stopped = await serverState();
+        assert.equal(stopped.exploration_status, 'Cancelled');
+        assert.equal(stopped.control_mode, 'Idle');
+        await wait(300);
+        assert.equal((await serverState()).simulation_step, stopped.simulation_step);
+        assert.equal(await page.locator('#explore').isDisabled(), false);
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    });
+
+    await t.test('manual drive moves only while a key or button is held', async () => {
+      const { page, errors } = await newPage(browser);
+      const released = async () => {
+        await page.waitForFunction(() => !state.driving && !state.busy);
+        const snapshot = await serverState();
+        assert.equal(snapshot.control_mode, 'Idle');
+        await wait(300);
+        assert.equal((await serverState()).simulation_step, snapshot.simulation_step);
+        return snapshot;
+      };
+      try {
+        await initializeDefault(page);
+        await page.click('#tab-manual');
+        await page.keyboard.down('ArrowUp');
+        await page.waitForFunction(() => Number(document.querySelector('#metric-step').textContent) >= 3);
+        await page.keyboard.up('ArrowUp');
+        const forward = await released();
+        assert.ok(forward.robot_pose.x > -8);
+        const button = await page.locator('[data-drive="left"]').boundingBox();
+        await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
+        await page.mouse.down();
+        await page.waitForFunction(step => Number(document.querySelector('#metric-step').textContent) >= step,
+          forward.simulation_step + 2);
+        await page.mouse.up();
+        const turned = await released();
+        assert.ok(turned.robot_pose.theta > forward.robot_pose.theta);
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    });
+
+    await t.test('true obstacles can be hidden from the view', async () => {
+      const { page, errors } = await newPage(browser);
+      try {
+        await initializeDefault(page);
+        await page.uncheck('#show-sensors');
+        await page.uncheck('#show-grid');
+        const color = () => page.evaluate(() => {
+          const point = worldToScreen({ x: 8, y: 1 });
+          const ratio = devicePixelRatio;
+          return Array.from(document.querySelector('#scene-canvas').getContext('2d')
+            .getImageData(point.x * ratio, point.y * ratio, 1, 1).data).slice(0, 3);
+        });
+        const shown = await color();
+        await page.uncheck('#show-obstacles');
+        assert.notDeepEqual(await color(), shown);
         assert.deepEqual(errors, []);
       } finally { await page.close(); }
     });

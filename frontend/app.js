@@ -40,7 +40,27 @@ const state = {
   pan: { x: 0, y: 0 },
   animation: null,
   frame: null,
+  map: null,
+  mapImage: null,
+  pressed: new Map(),
+  driving: null,
+  stopping: false,
 };
+
+const controlModeLabels = { Reactive: "Reaktywny", Manual: "Ręczny", Navigation: "Nawigacja",
+  Idle: "Postój", Scanning: "Skanowanie" };
+const scanLabels = { Idle: "—", Scanning: "W toku", Complete: "Zakończony", Cancelled: "Przerwany",
+  Blocked: "Zablokowany", Failed: "Pełna mapa" };
+const explorationLabels = { Idle: "—", Exploring: "W toku", Reached: "Cel osiągnięty",
+  GaveUp: "Nie znaleziono drogi", Cancelled: "Przerwana" };
+const driveKeys = { ArrowUp: "up", KeyW: "up", ArrowDown: "down", KeyS: "down",
+  ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right" };
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const isExploring = () => state.snapshot?.exploration_status === "Exploring";
+const isScanning = () => state.snapshot?.control_mode === "Scanning";
+const post = (body) => body === undefined ? { method: "POST" } :
+  { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 
 function sceneFromConfig(config) {
   return {
@@ -146,6 +166,40 @@ async function readTrajectory(from = 0, existing = []) {
     if (from === page.total_count) return { poses, nextIndex: from };
     page = await request(`/api/simulation/trajectory?from=${from}`);
   }
+}
+
+async function readMap(snapshot) {
+  if (!snapshot?.scan_status || snapshot.scan_status === "Idle") return null;
+  return request("/api/simulation/map");
+}
+
+function storeMap(map) {
+  if (!map?.width || !map.height) {
+    state.map = null;
+    state.mapImage = null;
+    return;
+  }
+  if (map.cells?.length !== map.width * map.height) {
+    throw new Error("Nieprawidłowa odpowiedź mapy. Zsynchronizuj sesję.");
+  }
+  const previous = state.map;
+  if (previous && previous.revision === map.revision && previous.width === map.width &&
+      previous.height === map.height && previous.origin.x === map.origin.x &&
+      previous.origin.y === map.origin.y) return;
+  const image = document.createElement("canvas");
+  image.width = map.width;
+  image.height = map.height;
+  const context = image.getContext("2d");
+  const pixels = context.createImageData(map.width, map.height);
+  map.cells.forEach((value, index) => {
+    if (value < 0) return;
+    const column = index % map.width;
+    const row = map.height - 1 - Math.floor(index / map.width);
+    pixels.data.set(value >= 100 ? [255, 90, 90, 235] : [110, 214, 190, 80], (row * map.width + column) * 4);
+  });
+  context.putImageData(pixels, 0, 0);
+  state.map = map;
+  state.mapImage = image;
 }
 
 function rememberEdit() {
@@ -273,39 +327,59 @@ function terminalNavigationMessage(status) {
 
 function renderControls() {
   const active = Boolean(state.active);
+  const driving = Boolean(state.driving);
+  const working = state.running || driving || state.stopping;
+  const stopped = Boolean(state.snapshot?.stopped);
   const navigationStatus = state.snapshot?.navigation?.status;
-  const ready = !state.needsSync && state.connected && active && !state.dirty && !state.invalid && !state.busy && !state.snapshot?.stopped && !terminalNavigationMessage(navigationStatus);
-  el("initialize").disabled = state.needsSync || !state.connected || state.busy || state.running;
-  el("start").disabled = !ready || state.running;
-  el("step").disabled = !ready || state.running;
+  const unconfirmed = state.needsSync && !state.busy;
+  const idle = !state.needsSync && state.connected && active && !state.dirty && !state.invalid &&
+    !state.busy && !working && !stopped;
+  const terminal = !isExploring() && terminalNavigationMessage(navigationStatus);
+  const free = idle && !isExploring() && !isScanning();
+  el("initialize").disabled = state.needsSync || !state.connected || state.busy || working;
+  el("start").disabled = !idle || Boolean(terminal);
+  el("step").disabled = !idle || Boolean(terminal);
   el("pause").disabled = !state.running;
-  el("reset").disabled = state.needsSync || !state.connected || !active || state.busy || state.running;
-  const canNavigate = !state.needsSync && state.connected && active && !state.dirty &&
-    !state.invalid && !state.busy && !state.running && !state.snapshot?.stopped;
-  for (const id of ["goal-x", "goal-y", "navigate"]) el(id).disabled = !canNavigate;
-  form.querySelectorAll("input, button").forEach((input) => { input.disabled = state.busy || state.running; });
-  el("add-obstacle").disabled = state.busy || state.running || state.invalid;
+  el("reset").disabled = state.needsSync || !state.connected || !active || state.busy || working;
+  el("stop").disabled = !state.connected || !active || state.stopping;
+  for (const id of ["goal-x", "goal-y", "map-source", "navigate", "explore", "scan",
+    "safety-margin", "min-scan-distance", "max-scans"]) el(id).disabled = !free;
+  document.querySelectorAll("[data-drive]").forEach((button) => { button.disabled = !(idle || driving); });
+  for (const id of ["manual-linear", "manual-angular"]) el(id).disabled = !idle;
+  form.querySelectorAll("input, button").forEach((input) => { input.disabled = state.busy || working; });
+  el("add-obstacle").disabled = state.busy || working || state.invalid;
   form.querySelectorAll(".remove-obstacle, .duplicate-obstacle").forEach((button) => {
-    button.disabled = state.busy || state.running || state.invalid;
+    button.disabled = state.busy || working || state.invalid;
   });
   for (const id of ["import-scene", "export-scene", "discard", "undo", "reconnect"]) {
-    el(id).disabled = state.busy || state.running;
+    el(id).disabled = state.busy || working;
   }
   el("export-scene").disabled ||= state.invalid;
   el("undo").disabled ||= !state.history.length;
   el("discard").disabled ||= !state.dirty && !state.invalid;
-  el("telemetry-context").textContent = state.needsSync ? "Stan niepotwierdzony — zsynchronizuj sesję." :
+  el("telemetry-context").textContent = unconfirmed ? "Stan niepotwierdzony — zsynchronizuj sesję." :
     state.dirty || state.invalid ? "Dane poprzedniej aktywnej sesji. Plansza pokazuje projekt." : "Dane aktywnej sesji";
   el("draft-badge").textContent = !active ? "Scena domyślna" : state.dirty ? "Niezapisane zmiany" : "Scena aktywna";
   el("draft-badge").classList.toggle("dirty", state.dirty && active);
   el("view-mode").textContent = state.dirty ? "Podgląd projektu" : "Aktywna symulacja";
   el("view-mode").classList.toggle("dirty", state.dirty);
+  const hint = !active ? "Zainicjuj scenę (Initialize), aby sterować robotem." :
+    stopped ? "Kolizja zatrzymała sesję. Użyj Reset." :
+    state.dirty || state.invalid ? "Zastosuj zmiany w scenie (Initialize), aby sterować robotem." :
+    isExploring() ? "Trwa eksploracja. Start wznawia ją, Stop przerywa." :
+    isScanning() ? "Trwa skan. Start wznawia go, Stop przerywa." : "";
+  el("activity-hint").textContent = hint;
+  el("activity-hint").hidden = !hint;
   const runState = el("run-state");
-  runState.textContent = state.needsSync ? "Wymaga synchronizacji" : !active ? "Nie zainicjowano" : state.running ? "W ruchu" :
-    state.snapshot?.stopped ? "Zatrzymano" : navigationStatus === "Failed" ? "Nawigacja nieudana" :
+  runState.textContent = unconfirmed ? "Wymaga synchronizacji" : !active ? "Nie zainicjowano" :
+    stopped ? "Zatrzymano" : driving ? "Sterowanie ręczne" :
+    isExploring() ? (state.running ? "Eksploracja" : "Eksploracja · pauza") :
+    isScanning() ? (state.running ? "Skanowanie" : "Skan · pauza") : state.running ? "W ruchu" :
+    navigationStatus === "Failed" ? "Nawigacja nieudana" :
     navigationStatus === "GoalReached" ? "Cel osiągnięty" : state.dirty ? "Projekt zmieniony" :
+    navigationStatus === "Blocked" ? "Trasa zablokowana" :
     navigationStatus === "FollowingPath" ? "Nawigacja" : "Gotowa";
-  runState.className = `run-state ${state.running ? "running" : state.snapshot?.stopped ? "stopped" : ""}`;
+  runState.className = `run-state ${stopped ? "stopped" : working ? "running" : ""}`;
 }
 
 function renderTelemetry() {
@@ -313,9 +387,18 @@ function renderTelemetry() {
   el("metric-step").textContent = snapshot ? snapshot.simulation_step : "—";
   el("metric-time").textContent = snapshot ? format(snapshot.simulation_time) : "—";
   el("metric-position").textContent = snapshot ? `${format(snapshot.robot_pose.x)}, ${format(snapshot.robot_pose.y)}` : "—";
-  el("metric-heading").textContent = snapshot ? `${format(snapshot.robot_pose.theta)} rad` : "—";
+  el("metric-heading").textContent = snapshot ?
+    `${format(Math.atan2(Math.sin(snapshot.robot_pose.theta), Math.cos(snapshot.robot_pose.theta)))} rad` : "—";
   el("metric-linear").textContent = snapshot ? `${format(snapshot.robot_velocity.linear_velocity)} j.d./j.t.` : "—";
   el("metric-angular").textContent = snapshot ? `${format(snapshot.robot_velocity.angular_velocity)} rad/j.t.` : "—";
+  el("metric-mode").textContent = controlModeLabels[snapshot?.control_mode] || "—";
+  el("metric-scan").textContent = scanLabels[snapshot?.scan_status] || "—";
+  const scans = snapshot?.exploration_scan_count;
+  el("metric-exploration").textContent = (explorationLabels[snapshot?.exploration_status] || "—") +
+    (scans ? ` · skany: ${scans}` : "");
+  el("metric-map").textContent = state.map ?
+    `${state.map.width}×${state.map.height} komórek po ${state.map.resolution}` : "brak";
+
   const navigation = snapshot?.navigation;
   const navigationLabels = { Idle: "Brak celu", FollowingPath: "W drodze", GoalReached: "Cel osiągnięty",
     Blocked: "Zablokowany", Failed: "Limit kroków" };
@@ -350,6 +433,13 @@ function stopPlayback(message) {
   renderControls();
 }
 
+function startPlayback(message) {
+  state.running = true;
+  setMessage(message);
+  renderControls();
+  runLoop();
+}
+
 async function initialize() {
   if (state.busy || state.running || !readDraftFromForm(true)) return;
   state.busy = true;
@@ -368,6 +458,7 @@ async function initialize() {
     if (JSON.stringify(activeScene) !== JSON.stringify(requestedScene)) {
       throw new Error("Aktywna konfiguracja zmieniła się podczas inicjalizacji. Zsynchronizuj sesję.");
     }
+    storeMap(null);
     state.active = activeScene;
     state.draft = structuredClone(state.active);
     state.sensors = config.sensors || [];
@@ -383,7 +474,7 @@ async function initialize() {
     el("goal-y").value = "";
     updateDirty();
     fillForm();
-    setMessage("Scena zainicjowana. Wyznacz trasę lub użyj Start / Step.");
+    setMessage("Scena zainicjowana. Wybierz zadanie poniżej lub użyj Start / Step.");
   } catch (error) {
     if (error.status === 400) state.needsSync = false;
     setMessage(`Inicjalizacja nie została potwierdzona: ${error.message}`, true);
@@ -393,41 +484,205 @@ async function initialize() {
   }
 }
 
-async function submitGoal(event) {
-  event.preventDefault();
-  if (state.busy || state.running || state.needsSync || !state.active || state.dirty ||
-      state.invalid || state.snapshot?.stopped) return;
+function readGoal() {
+  const goal = { x: el("goal-x").valueAsNumber, y: el("goal-y").valueAsNumber };
+  return Number.isFinite(goal.x) && Number.isFinite(goal.y) ? goal : null;
+}
+
+function requireGoal() {
   if (!el("goal-form").checkValidity()) {
     el("goal-form").reportValidity();
-    return;
+    return null;
   }
-  const goal = { x: el("goal-x").valueAsNumber, y: el("goal-y").valueAsNumber };
-  if (!Number.isFinite(goal.x) || !Number.isFinite(goal.y)) return;
+  return readGoal();
+}
+
+async function submitGoal(event) {
+  event.preventDefault();
+  if (el("navigate").disabled) return;
+  const goal = requireGoal();
+  if (!goal) return;
+  const observed = el("map-source").value === "observed";
   state.busy = true;
   state.needsSync = true;
   renderControls();
   try {
-    const route = await request("/api/simulation/goal", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(goal),
-    });
+    const route = await request("/api/simulation/goal",
+      post(observed ? { ...goal, map_source: "observed" } : goal));
     state.navigationPath = route.waypoints;
     state.snapshot.navigation = route.navigation;
+    if (state.snapshot.control_mode) {
+      state.snapshot.control_mode = route.navigation.status === "FollowingPath" ? "Navigation" : "Idle";
+    }
     state.animation = null;
     state.needsSync = false;
     setMessage(terminalNavigationMessage(route.navigation.status) ||
       "Trasa wyznaczona. Użyj Start lub Step.");
   } catch (error) {
-    if (error.status === 400 || error.status === 422) state.needsSync = false;
-    setMessage(`Nie udało się wyznaczyć trasy: ${error.message}`, true);
+    if ([400, 409, 422].includes(error.status)) state.needsSync = false;
+    const advice = observed && [409, 422].includes(error.status) ?
+      " Cel musi leżeć w bezpiecznej części mapy robota — zeskanuj otoczenie lub użyj eksploracji." : "";
+    setMessage(`Nie udało się wyznaczyć trasy: ${error.message}${advice}`, true);
   } finally {
     state.busy = false;
     renderAll();
   }
 }
 
+async function sendCommand(name, body) {
+  const wasUnconfirmed = state.needsSync;
+  state.busy = true;
+  state.needsSync = true;
+  renderControls();
+  try {
+    const snapshot = await request(`/api/simulation/${name}`, post(body));
+    const path = await request("/api/simulation/path");
+    storeMap(await readMap(snapshot));
+    acceptSnapshot(snapshot);
+    state.snapshot.navigation = path.navigation;
+    state.navigationPath = path.waypoints;
+    state.needsSync = wasUnconfirmed;
+    return true;
+  } catch (error) {
+    if (error.status) state.needsSync = wasUnconfirmed;
+    setMessage(`Polecenie odrzucone: ${error.message}`, true);
+    return false;
+  } finally {
+    state.busy = false;
+    renderAll();
+  }
+}
+
+async function releaseRoute() {
+  return state.snapshot?.control_mode !== "Navigation" || sendCommand("stop");
+}
+
+async function startScan() {
+  if (el("scan").disabled || !await releaseRoute()) return;
+  if (await sendCommand("scan") && !state.stopping) startPlayback("Skanowanie otoczenia…");
+}
+
+async function startExploration() {
+  if (el("explore").disabled) return;
+  const goal = requireGoal();
+  if (!goal) return;
+  const settings = {};
+  for (const [id, key] of [["safety-margin", "safety_margin"], ["min-scan-distance", "min_scan_distance"],
+    ["max-scans", "max_scans"]]) {
+    const input = el(id);
+    if (!input.checkValidity() || !Number.isFinite(input.valueAsNumber)) {
+      input.closest("details").open = true;
+      input.reportValidity();
+      setMessage("Popraw ustawienia eksploracji.", true);
+      return;
+    }
+    settings[key] = input.valueAsNumber;
+  }
+  if (!await releaseRoute()) return;
+  if (await sendCommand("explore", { ...goal, ...settings }) && !state.stopping) {
+    startPlayback("Eksploracja: robot skanuje i szuka drogi do celu…");
+  }
+}
+
+function driveCommand() {
+  const held = new Set(state.pressed.values());
+  const axis = (positive, negative) => Number(held.has(positive)) - Number(held.has(negative));
+  return {
+    linear_velocity: (el("manual-linear").valueAsNumber || 0) * axis("up", "down"),
+    angular_velocity: (el("manual-angular").valueAsNumber || 0) * axis("left", "right"),
+  };
+}
+
+function renderPad() {
+  const held = new Set(state.pressed.values());
+  document.querySelectorAll("[data-drive]").forEach((button) => {
+    button.classList.toggle("held", held.has(button.dataset.drive));
+  });
+}
+
+async function drive(first) {
+  if (["Navigation", "Scanning"].includes(state.snapshot.control_mode) || isExploring()) {
+    if (!await sendCommand("stop")) return;
+  }
+  let command = first;
+  let sent = null;
+  do {
+    if (JSON.stringify(command) !== sent) {
+      if (!await sendCommand("velocity", command)) return;
+      sent = JSON.stringify(command);
+      setMessage("Sterowanie ręczne. Puść przycisk, aby zatrzymać robota.");
+    }
+    if (!await performStep()) return;
+    if (state.pressed.size) await sleep(Number(el("pace").value));
+    command = driveCommand();
+  } while (state.pressed.size && !state.stopping);
+  if (!state.stopping && await sendCommand("stop")) setMessage("Robot zatrzymany.");
+}
+
+function press(source, direction) {
+  const button = document.querySelector(`[data-drive="${direction}"]`);
+  if (button.disabled) return;
+  state.pressed.set(source, direction);
+  renderPad();
+  if (state.driving) return;
+  const first = driveCommand();
+  state.driving = Promise.resolve().then(() => drive(first)).finally(() => {
+    state.driving = null;
+    state.pressed.clear();
+    renderPad();
+    renderAll();
+  });
+  renderControls();
+}
+
+function release(source) {
+  if (state.pressed.delete(source)) renderPad();
+}
+
+function releaseAll() {
+  state.pressed.clear();
+  renderPad();
+}
+
+async function stopRobot() {
+  if (el("stop").disabled) return;
+  state.stopping = true;
+  releaseAll();
+  stopPlayback();
+  while (state.busy || state.driving) await sleep(20);
+  if (await sendCommand("stop")) setMessage("Robot zatrzymany.");
+  state.stopping = false;
+  renderControls();
+}
+
+function showTab(name) {
+  if (name !== "manual") releaseAll();
+  document.querySelectorAll("[data-tab]").forEach((tab) => {
+    const selected = tab.dataset.tab === name;
+    tab.setAttribute("aria-selected", String(selected));
+    el(`panel-${tab.dataset.tab}`).hidden = !selected;
+  });
+}
+
+function finishedActivity(previous, snapshot) {
+  if (snapshot.exploration_status === "Exploring") return null;
+  if (previous.exploration_status === "Exploring") {
+    return snapshot.exploration_status === "Reached" ? "Eksploracja zakończona: cel osiągnięty." :
+      "Eksploracja zakończona: nie znaleziono drogi do celu.";
+  }
+  if (snapshot.navigation?.status === "Blocked" && previous.navigation?.status !== "Blocked") {
+    return "Trasa zablokowana na mapie robota. Wyznacz nową lub zeskanuj otoczenie.";
+  }
+  if (previous.control_mode === "Scanning" && snapshot.control_mode !== "Scanning") {
+    return snapshot.scan_status === "Failed" ? "Skan przerwany: mapa jest pełna." :
+      "Skan zakończony. Mapa została zaktualizowana.";
+  }
+  return terminalNavigationMessage(snapshot.navigation?.status);
+}
+
 async function performStep() {
   if (state.busy || state.needsSync || !state.active || state.snapshot?.stopped) return false;
-  const terminalMessage = terminalNavigationMessage(state.snapshot?.navigation?.status);
+  const terminalMessage = !isExploring() && terminalNavigationMessage(state.snapshot?.navigation?.status);
   if (terminalMessage) {
     stopPlayback(terminalMessage);
     return false;
@@ -436,8 +691,14 @@ async function performStep() {
   renderControls();
   state.needsSync = true;
   try {
+    const previous = state.snapshot;
     const snapshot = await request("/api/simulation/step", { method: "POST" });
     const trajectory = await readTrajectory(state.trajectoryNextIndex, state.trajectory);
+    if (previous.exploration_status === "Exploring" ||
+        (snapshot.navigation?.waypoint_count ?? 0) !== state.navigationPath.length) {
+      state.navigationPath = (await request("/api/simulation/path")).waypoints;
+    }
+    storeMap(await readMap(snapshot));
     acceptSnapshot(snapshot, true);
     state.trajectory = trajectory.poses;
     state.trajectoryNextIndex = trajectory.nextIndex;
@@ -446,9 +707,9 @@ async function performStep() {
       stopPlayback("Symulacja zatrzymana. Zobacz przyczynę w telemetrii lub użyj Reset.");
       return false;
     }
-    const terminalMessage = terminalNavigationMessage(snapshot.navigation?.status);
-    if (terminalMessage) {
-      stopPlayback(terminalMessage);
+    const finished = finishedActivity(previous, snapshot);
+    if (finished) {
+      stopPlayback(finished);
       return false;
     }
     setMessage(`Wykonano krok ${snapshot.simulation_step}.`);
@@ -470,7 +731,7 @@ async function runLoop() {
 }
 
 async function reset() {
-  if (state.busy || state.running || !state.active || state.needsSync) return;
+  if (state.busy || state.running || state.driving || !state.active || state.needsSync) return;
   state.busy = true;
   renderControls();
   state.needsSync = true;
@@ -478,6 +739,7 @@ async function reset() {
     const snapshot = await request("/api/simulation/reset", { method: "POST" });
     const trajectory = await readTrajectory();
     acceptSnapshot(snapshot);
+    storeMap(null);
     state.navigationPath = [];
     state.trajectory = trajectory.poses;
     state.trajectoryNextIndex = trajectory.nextIndex;
@@ -508,15 +770,20 @@ async function synchronize() {
       const snapshot = await request("/api/simulation/state");
       const path = await request("/api/simulation/path");
       const trajectory = await readTrajectory();
+      const map = await readMap(snapshot);
       state.active = sceneFromConfig(config);
       state.sensors = config.sensors || [];
+      state.map = null;
+      storeMap(map);
       acceptSnapshot(snapshot);
       state.snapshot.navigation = path.navigation;
       state.navigationPath = path.waypoints;
       state.trajectory = trajectory.poses;
       state.trajectoryNextIndex = trajectory.nextIndex;
-      el("goal-x").value = path.navigation.goal?.x ?? "";
-      el("goal-y").value = path.navigation.goal?.y ?? "";
+      if (snapshot.exploration_status !== "Exploring") {
+        el("goal-x").value = path.navigation.goal?.x ?? "";
+        el("goal-y").value = path.navigation.goal?.y ?? "";
+      }
       if (!keepDraft) { state.draft = structuredClone(state.active); fillForm(); }
       updateDirty();
       setMessage("Sesja zsynchronizowana. Trasa i ślad zostały odtworzone z serwera.");
@@ -525,6 +792,7 @@ async function synchronize() {
       state.sensors = [];
       state.snapshot = null;
       state.animation = null;
+      storeMap(null);
       state.navigationPath = [];
       state.trajectory = [];
       state.trajectoryNextIndex = 0;
@@ -709,6 +977,36 @@ function drawSensors(robotPose) {
   ctx.restore();
 }
 
+function drawMap() {
+  if (!state.mapImage || !el("show-map").checked) return;
+  const { origin, width, height, resolution } = state.map;
+  const corner = worldToScreen({ x: origin.x, y: origin.y + height * resolution });
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(state.mapImage, corner.x, corner.y,
+    width * resolution * state.view.scale, height * resolution * state.view.scale);
+  ctx.restore();
+}
+
+function drawGoal() {
+  const goal = readGoal();
+  if (!goal) return;
+  const point = worldToScreen(goal);
+  ctx.save();
+  ctx.strokeStyle = "#ffd166";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(point.x, point.y, 9, 0, 2 * Math.PI);
+  ctx.moveTo(point.x - 14, point.y); ctx.lineTo(point.x + 14, point.y);
+  ctx.moveTo(point.x, point.y - 14); ctx.lineTo(point.x, point.y + 14);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function obstaclesVisible() {
+  return state.dirty || el("show-obstacles").checked;
+}
+
 function renderCanvas() {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
@@ -733,15 +1031,20 @@ function renderCanvas() {
   const envWidth = scene.environment.length * scale;
   const envHeight = scene.environment.width * scale;
   drawGrid(scene, state.view.centerX - envWidth / 2, state.view.centerY - envHeight / 2, envWidth, envHeight);
-  if (!state.dirty) drawNavigationPath();
-  if (!state.dirty && el("show-trail").checked) drawTrajectory();
-
-  scene.obstacles.forEach((obstacle, index) => {
-    drawRectangle(obstacle.pose, obstacle.size, "#bf7068", "#f3aaa0", `P${index + 1}`,
-      state.selected?.type === "obstacle" && state.selected.index === index);
-  });
+  if (obstaclesVisible()) {
+    scene.obstacles.forEach((obstacle, index) => {
+      drawRectangle(obstacle.pose, obstacle.size, "#bf7068", "#f3aaa0", `P${index + 1}`,
+        state.selected?.type === "obstacle" && state.selected.index === index);
+    });
+  }
+  if (!state.dirty) {
+    drawMap();
+    drawNavigationPath();
+    if (el("show-trail").checked) drawTrajectory();
+    drawGoal();
+  }
   const robotPose = !state.dirty && state.snapshot ? displayedPose() : scene.robot.pose;
-  if (!state.dirty && !state.animation && el("show-sensors").checked) drawSensors(robotPose);
+  if (!state.dirty && el("show-sensors").checked) drawSensors(robotPose);
   drawRectangle(robotPose, scene.robot.size, state.snapshot?.stopped && !state.dirty ? "#d37261" : "#e2a65e",
     "#ffe0a3", "robot", state.selected?.type === "robot");
   if (state.animation && !state.dirty) {
@@ -784,13 +1087,13 @@ function pointerPoint(event) {
 }
 
 canvas.addEventListener("pointerdown", (event) => {
-  if (state.busy || state.running || !state.view || state.invalid) return;
+  if (state.busy || state.running || state.driving || !state.view || state.invalid) return;
   const point = pointerPoint(event);
   const scene = state.dirty ? state.draft : state.active;
   const robotPose = !state.dirty && state.snapshot ? displayedPose() : scene.robot.pose;
   state.animation = null;
   let target = null;
-  for (let index = scene.obstacles.length - 1; index >= 0; index--) {
+  for (let index = obstaclesVisible() ? scene.obstacles.length - 1 : -1; index >= 0; index--) {
     if (insideRectangle(point, scene.obstacles[index].pose, scene.obstacles[index].size)) {
       target = { type: "obstacle", index, pose: scene.obstacles[index].pose };
       break;
@@ -837,8 +1140,22 @@ canvas.addEventListener("pointermove", (event) => {
   renderAll();
 });
 
+function pickGoal(event) {
+  if (state.dirty || !state.active || el("goal-x").disabled) return;
+  const point = pointerPoint(event);
+  const env = state.active.environment;
+  if (Math.abs(point.x) > env.length / 2 || Math.abs(point.y) > env.width / 2) return;
+  el("goal-x").value = Number(point.x.toFixed(2));
+  el("goal-y").value = Number(point.y.toFixed(2));
+  showTab("goal");
+  setMessage("Cel wybrany. Wyznacz trasę albo uruchom eksplorację.");
+}
+
 function endDrag(event) {
   if (!state.drag) return;
+  const drag = state.drag;
+  if (event.type === "pointerup" && drag.type === "pan" &&
+      Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) pickGoal(event);
   state.drag = null;
   canvas.classList.remove("dragging");
   if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
@@ -888,15 +1205,49 @@ el("add-obstacle").addEventListener("click", () => {
 el("initialize").addEventListener("click", initialize);
 el("goal-form").addEventListener("submit", submitGoal);
 el("start").addEventListener("click", () => {
-  if (state.running || state.busy || state.dirty || !state.active || state.snapshot?.stopped) return;
-  state.running = true;
-  setMessage("Symulacja działa. Kolejne kroki są wysyłane sekwencyjnie.");
-  renderControls();
-  runLoop();
+  if (el("start").disabled) return;
+  startPlayback("Symulacja działa. Kolejne kroki są wysyłane sekwencyjnie.");
 });
 el("pause").addEventListener("click", () => stopPlayback("Symulacja wstrzymana."));
 el("step").addEventListener("click", () => { if (!state.running && !state.dirty) performStep(); });
 el("reset").addEventListener("click", reset);
+el("stop").addEventListener("click", stopRobot);
+el("scan").addEventListener("click", startScan);
+el("explore").addEventListener("click", startExploration);
+for (const id of ["goal-x", "goal-y"]) el(id).addEventListener("input", renderCanvas);
+document.querySelectorAll("[data-tab]").forEach((tab) => {
+  tab.addEventListener("click", () => showTab(tab.dataset.tab));
+});
+document.querySelectorAll("[data-drive]").forEach((button) => {
+  const direction = button.dataset.drive;
+  button.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || button.disabled) return;
+    button.setPointerCapture(event.pointerId);
+    press(`pointer-${event.pointerId}`, direction);
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    button.addEventListener(type, (event) => release(`pointer-${event.pointerId}`));
+  }
+  button.addEventListener("keydown", (event) => {
+    if ((event.code === "Enter" || event.code === "Space") && !event.repeat) {
+      event.preventDefault();
+      press(`button-${direction}`, direction);
+    }
+  });
+  button.addEventListener("keyup", () => release(`button-${direction}`));
+  button.addEventListener("contextmenu", (event) => event.preventDefault());
+});
+document.addEventListener("keydown", (event) => {
+  if (event.code === "Escape") { stopRobot(); return; }
+  const direction = driveKeys[event.code];
+  if (!direction || el("panel-manual").hidden || event.ctrlKey || event.metaKey || event.altKey ||
+      event.target.closest("input, select, textarea")) return;
+  event.preventDefault();
+  if (!event.repeat) press(event.code, direction);
+});
+document.addEventListener("keyup", (event) => release(event.code));
+window.addEventListener("blur", releaseAll);
+document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 
 
 el("reconnect").addEventListener("click", synchronize);
@@ -960,7 +1311,7 @@ el("fit-scene").addEventListener("click", () => {
 canvas.addEventListener("wheel", (event) => {
   event.preventDefault(); changeZoom(event.deltaY < 0 ? 1.1 : 1 / 1.1);
 }, { passive: false });
-for (const id of ["show-grid", "show-sensors", "show-trail", "smooth-motion"]) {
+for (const id of ["show-map", "show-obstacles", "show-grid", "show-sensors", "show-trail", "smooth-motion"]) {
   el(id).addEventListener("change", () => {
     if (id === "smooth-motion") state.animation = null;
     renderCanvas();
