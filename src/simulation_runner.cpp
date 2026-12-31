@@ -14,6 +14,7 @@
 #include <robot_simulation/occupancy_mapper.hpp>
 #include <robot_simulation/path_planner.hpp>
 #include <robot_simulation/rotation_scan.hpp>
+#include "exploration_constants.hpp"
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -26,6 +27,25 @@ namespace robot_simulation{
         constexpr double goal_tolerance = 0.05;
         constexpr double max_manual_linear_speed = 5.0;
         constexpr double max_manual_angular_speed = 2.0 * pi;
+        std::optional<SquareId> nearestSafeCell(const OccupancyGrid& grid, const Point& from){
+            std::optional<SquareId> nearest;
+            double nearest_distance = exploration_max_escape_distance;
+            for (std::size_t row = 0; row < grid.getRowCount(); ++row){
+                for (std::size_t column = 0; column < grid.getColumnCount(); ++column){
+                    const SquareId cell{column, row};
+                    if (grid.isOccupied(cell)){
+                        continue;
+                    }
+                    const Point centre = grid.getSquareCentre(cell);
+                    const double distance = std::hypot(centre.x - from.x, centre.y - from.y);
+                    if (distance < nearest_distance){
+                        nearest = cell;
+                        nearest_distance = distance;
+                    }
+                }
+            }
+            return nearest;
+        }
     }
 
     struct SimulationRunner::Session
@@ -45,6 +65,11 @@ namespace robot_simulation{
         std::size_t max_navigation_steps = 0;
         NavigationStatus navigation_status = NavigationStatus::Idle;
         ControlMode control_mode = ControlMode::Reactive;
+        ExplorationStatus exploration_status = ExplorationStatus::Idle;
+        ExplorationSettings exploration_settings;
+        std::size_t exploration_scan_count = 0;
+        Point exploration_goal{};
+        std::vector<Point> earlier_scan_positions;
         Velocity manual_velocity{};
         std::optional<RotationScan> scan;
         bool stopped = false;
@@ -129,6 +154,9 @@ namespace robot_simulation{
         session_->control_mode = ControlMode::Idle;
         if (scan_status_ == ScanStatus::Scanning){
             scan_status_ = ScanStatus::Cancelled;
+        }
+        if (session_->exploration_status == ExplorationStatus::Exploring){
+            session_->exploration_status = ExplorationStatus::Cancelled;
         }
     }
 
@@ -339,6 +367,7 @@ namespace robot_simulation{
                 session_->navigation_status != NavigationStatus::FollowingPath)){
             session_->control_mode = ControlMode::Idle;
         }
+        advanceExploration(update.step_accepted);
         return update;
     }
 
@@ -349,6 +378,10 @@ namespace robot_simulation{
         }
         if (session_->control_mode == ControlMode::Scanning){
             throw std::logic_error("Navigation requires cancelling the active scan first");
+        }
+        if (session_->exploration_status == ExplorationStatus::Exploring &&
+            session_->control_mode == ControlMode::Navigation){
+            throw std::logic_error("Navigation requires cancelling the active exploration first");
         }
         if (config_.robot.velocity.linear_velocity == 0.0){
             throw std::invalid_argument("Navigation requires a nonzero configured linear speed");
@@ -375,7 +408,13 @@ namespace robot_simulation{
         const OccupancyGrid& grid = observed_snapshot ?
             *observed_snapshot : *session_->occupancy_grid;
         const Pose pose = session_->robot.getPose();
-        const SquareId start = grid.getSquareId({pose.x, pose.y});
+        SquareId start = grid.getSquareId({pose.x, pose.y});
+        if (session_->exploration_status == ExplorationStatus::Exploring && grid.isOccupied(start)){
+            const std::optional<SquareId> safe = nearestSafeCell(grid, {pose.x, pose.y});
+            if (safe){
+                start = *safe;
+            }
+        }
         const SquareId destination = grid.getSquareId(goal);
         const std::vector<SquareId> cells = planPath(grid, start, destination);
         if (cells.empty()){
@@ -457,6 +496,124 @@ namespace robot_simulation{
             session_->stopped,
             session_->last_update
         };
+    }
+
+    ExplorationStatus SimulationRunner::getExplorationStatus() const {return session_->exploration_status;}
+
+    std::size_t SimulationRunner::getExplorationScanCount() const {return session_->exploration_scan_count;}
+
+    void SimulationRunner::startExploration(const Point& goal, const ExplorationSettings& settings){
+        validateExplorationRequest(goal, settings);
+        if (std::abs(config_.robot.velocity.linear_velocity) < (0 + epsilon)){
+            throw std::invalid_argument("Robot's linear velocity can't be equal to 0 in this mode.");
+        }
+        startScan();
+        session_->exploration_status = ExplorationStatus::Exploring;
+        session_->exploration_goal = goal;
+        session_->exploration_scan_count = 1;
+        session_->exploration_settings = settings;
+        const Pose pose = session_->robot.getPose();
+        session_->earlier_scan_positions = {{pose.x, pose.y}};
+    }
+
+    void SimulationRunner::advanceExploration(bool step_accepted){
+        if(session_->exploration_status != ExplorationStatus::Exploring){
+            return;
+        }
+        if(!step_accepted){
+            session_->exploration_status = ExplorationStatus::GaveUp;
+            return;
+        }
+        if (session_->control_mode == ControlMode::Navigation ||
+            session_->control_mode == ControlMode::Scanning){
+            return;
+        }
+        const Pose pose = session_->robot.getPose();
+        const Point robot_position = {pose.x, pose.y};
+        const auto giveUp = [this](){
+            session_->clearNavigation();
+            session_->exploration_status = ExplorationStatus::GaveUp;
+        };
+        const auto rescan = [&](){
+            if (session_->exploration_scan_count >= session_->exploration_settings.max_scans){
+                giveUp();
+                return;
+            }
+            try{
+                startScan();
+                session_->earlier_scan_positions.push_back(robot_position);
+                ++session_->exploration_scan_count;
+            }
+            catch (const std::length_error&){
+                giveUp();
+            }
+        };
+        switch (session_->navigation_status)
+        {
+        case NavigationStatus::Idle:{
+            if (scan_status_ == ScanStatus::Failed){
+                giveUp();
+                break;
+            }
+            bool goal_planned = false;
+            try{
+                navigateTo(session_->exploration_goal, exploration_cells_per_side,
+                    session_->exploration_settings.safety_margin,
+                    exploration_max_navigation_steps, exploration_map_source);
+                goal_planned = true;
+                if (session_->navigation_status == NavigationStatus::GoalReached){
+                    session_->exploration_status = ExplorationStatus::Reached;
+                }
+            }
+            catch (const std::out_of_range&){}
+            catch (const std::invalid_argument&){}
+            catch (const std::runtime_error&){}
+            if (!goal_planned){
+                const OccupancyGrid grid = OccupancyGrid::fromObservedGrid(*session_->observed_grid,
+                    session_->robot.getSize(), session_->exploration_settings.safety_margin);
+                Point search_start = robot_position;
+                if (grid.isOccupied(grid.getSquareId(robot_position))){
+                    const std::optional<SquareId> safe = nearestSafeCell(grid, robot_position);
+                    if (safe){
+                        search_start = grid.getSquareCentre(*safe);
+                    }
+                }
+                std::optional<Point> next_scanning_point = chooseExplorationSpot(*session_->observed_grid,
+                session_->robot.getSize(), search_start, session_->exploration_goal,
+                session_->earlier_scan_positions, session_->exploration_settings);
+                if(next_scanning_point){
+                    navigateTo(*next_scanning_point, exploration_cells_per_side,
+                        session_->exploration_settings.safety_margin,
+                        exploration_max_navigation_steps, exploration_map_source);
+                    if (session_->navigation_status == NavigationStatus::GoalReached){
+                        rescan();
+                    }
+                }
+                else{
+                    session_->exploration_status = ExplorationStatus::GaveUp;
+                }
+            }
+            break;
+        }
+        case NavigationStatus::GoalReached:
+            if (std::hypot(session_->exploration_goal.x - robot_position.x,
+                    session_->exploration_goal.y - robot_position.y) <= goal_tolerance){
+                session_->exploration_status = ExplorationStatus::Reached;
+            }
+            else{
+                rescan();
+            }
+            break;
+        case NavigationStatus::Blocked:
+            rescan();
+            break;
+        case NavigationStatus::Failed:
+            giveUp();
+            break;
+        default:
+            break;
+        }
+
     }
 
     SceneConfig SimulationRunner::getSceneConfig() const {return config_;}

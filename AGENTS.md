@@ -95,6 +95,7 @@ This is also an educational project.
 - Do not write or modify Python code, including tests and scripts, unless the
   user explicitly asks the AI to implement that specific Python task. Otherwise,
   explain the Python work and leave its implementation to the user.
+- When reviewing the code show exactly what part of code you talk about, so give filename and line where the issue/bug is.
 
 ## Change Discipline
 

@@ -40,6 +40,7 @@ add_library(robot_simulator
     src/scene_config.cpp
     src/simulation_runner.cpp
     src/rotation_scan.cpp
+    src/exploration.cpp
 )
 
 target_link_libraries(robot_simulator
@@ -91,7 +92,9 @@ add_executable(robot_simulator_tests
     tests/scene_config_tests.cpp
     tests/simulation_runner_tests.cpp
     tests/rotation_scan_tests.cpp
-    tests/simulation_runner_scan_tests.cpp)
+    tests/simulation_runner_scan_tests.cpp
+    tests/exploration_tests.cpp
+    tests/simulation_runner_exploration_tests.cpp)
 
 target_link_libraries(robot_simulator_tests
     PRIVATE

@@ -6,6 +6,7 @@
 #include <robot_simulation/sensor_description.hpp>
 #include <robot_simulation/observed_grid.hpp>
 #include <robot_simulation/math_constants.hpp>
+#include <robot_simulation/exploration.hpp>
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -15,6 +16,7 @@ namespace robot_simulation {
     enum class NavigationStatus{Idle, FollowingPath, GoalReached, Blocked, Failed};
     enum class ScanStatus{Idle, Scanning, Complete, Cancelled, Blocked, Failed};
     enum class MapSource{GroundTruth, Observed};
+    enum class ExplorationStatus{Idle, Exploring, Reached, GaveUp, Cancelled};
 
     struct ScanSettings{
         double resolution = 0.1;
@@ -74,11 +76,19 @@ namespace robot_simulation {
 
         std::vector<SensorDescription> getSensorDescriptions() const;
 
+        void startExploration(const Point& goal, const ExplorationSettings& settings = {});
+
+        ExplorationStatus getExplorationStatus() const;
+
+        std::size_t getExplorationScanCount() const;
+
         private:
         struct Session;
         std::unique_ptr<Session> session_;
         SceneConfig config_;
         ScanSettings scan_settings_;
         ScanStatus scan_status_ = ScanStatus::Idle;
+
+        void advanceExploration(bool step_accepted);
     };
 }//robot_simulation
