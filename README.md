@@ -173,7 +173,7 @@ The observed map is what the robot has discovered, as opposed to the true scene.
 | Reactive mode (default) | slows or turns on live readings, using the scene's `ray_count` rays per sensor; does not use the map |
 | Navigation | A* on a grid built from the **true** obstacle geometry; does not use the sensors or the observed map |
 
-`stop()` cancels a running scan, a collision marks it `Blocked`, and reaching the map limit marks it `Failed`. Manual velocity and navigation are rejected during a scan. `observe` and `startScan` are available from C++ only; the HTTP API has no endpoint for them yet.
+`stop()` cancels a running scan, a collision marks it `Blocked`, and reaching the map limit marks it `Failed`. Manual velocity and navigation are rejected during a scan. `observe` is available from C++ only; scanning, manual velocity, stopping, and exploration are also available over the HTTP API.
 
 ### Differences from a real sensor
 
@@ -197,8 +197,13 @@ The server serves the browser UI and API on port 8080 by default:
 | `GET /api/simulation/config` | Current scene and attached sensor descriptions |
 | `GET /api/simulation/state` | Current simulation snapshot |
 | `GET /api/simulation/path` | Current navigation status and planned waypoints |
+| `GET /api/simulation/map` | Observed occupancy grid |
 | `GET /api/simulation/trajectory?from=0` | Recorded robot poses, in pages of up to 500 |
 | `POST /api/simulation/goal` | Plan and start navigation to a world-coordinate goal |
+| `POST /api/simulation/scan` | Start a full-circle scan |
+| `POST /api/simulation/velocity` | Drive with a manual velocity |
+| `POST /api/simulation/stop` | Stop the robot and cancel the active scan, route, or exploration |
+| `POST /api/simulation/explore` | Explore toward a goal that may not be mapped yet |
 | `POST /api/simulation/step` | Attempt one step |
 | `POST /api/simulation/reset` | Restore the initialized scene |
 
@@ -216,13 +221,29 @@ curl -H 'Content-Type: application/json' -d '{"x":-4.0,"y":0.0}' http://127.0.0.
 
 The goal response contains `waypoints` (world-coordinate cell centers followed by the exact goal) and a `navigation` object. The `navigation` object also appears in `/init`, `/state`, `/step`, and `/reset` snapshots. It contains `status` (`Idle`, `FollowingPath`, `GoalReached`, `Blocked`, or `Failed`), zero-based `active_waypoint_index`, `waypoint_count`, and `goal` (`null` while idle). `GoalReached` means the robot's center is within 0.05 scene length units of the goal; the robot stops there. `Failed` means the path did not reach its goal within the step limit. Call `/step` to move the robot; submitting a goal only plans the path. The endpoint uses 20 grid columns, zero safety margin, and a 10,000-step limit per goal. C++ callers can set a limit from 1 to 1,000,000 through `SimulationRunner::navigateTo()`. The endpoint returns 400 for malformed coordinates, 409 when the session is unavailable or stopped, and 422 when the goal or route is unsafe or unreachable.
 
+`/goal` also accepts `map_source`: `ground_truth` (default) plans on the true obstacles, and `observed` plans on the observed map. Another value returns 400, and `observed` returns 409 before anything is mapped.
+
+`/scan`, `/velocity`, `/stop`, and `/explore` only start or cancel an activity. Call `/step` repeatedly to carry it out. Each returns a snapshot. Every snapshot, including those from `/init`, `/state`, `/step`, and `/reset`, also contains `control_mode` (`Reactive`, `Manual`, `Navigation`, `Idle`, or `Scanning`), `scan_status` (`Idle`, `Scanning`, `Complete`, `Cancelled`, `Blocked`, or `Failed`), `exploration_status` (`Idle`, `Exploring`, `Reached`, `GaveUp`, or `Cancelled`), and `exploration_scan_count`.
+
+- `/velocity` takes `linear_velocity` (at most 5 scene units per second either way) and `angular_velocity` (at most 2π rad/s either way). The velocity applies until another command or `/stop`.
+- `/explore` takes `x` and `y`, and optionally `safety_margin` (default 0), `min_scan_distance` (default 1), and `max_scans` (default 30). The robot scans, drives toward the goal through mapped free space, and scans again until `exploration_status` is no longer `Exploring`.
+
+These four endpoints return 400 for a malformed body, 409 when the session is unavailable, stopped, or busy with a conflicting activity, and 422 for values the simulator rejects. `/stop` is also accepted after a rejected step.
+
+```bash
+curl -H 'Content-Type: application/json' -d '{"x":4.0,"y":0.0}' http://127.0.0.1:8080/api/simulation/explore
+curl -X POST http://127.0.0.1:8080/api/simulation/step
+```
+
 `GET /path` returns the same `navigation` and `waypoints` shape as `/goal`, using the current status and active route. Before a goal or after reset, `waypoints` is empty. A rejected goal leaves the active route unchanged.
+
+`GET /map` returns the raw observed grid, without any inflation: `resolution` (cell side length), `origin` (`x` and `y` of the lower-left corner of the map), `width` and `height` in cells, `revision` (increases when the map changes), and `cells`. Cells are listed row by row, starting at the lowest `y`, with `-1` for unknown, `0` for free, and `100` for occupied. Before anything is mapped, `width`, `height`, and `revision` are 0, `cells` is empty, and `resolution` and `origin` are `null`. The request does not change the simulation. A map is created by `/scan` or `/explore`.
 
 `GET /trajectory` returns `poses` (`x`, `y`, `theta`), `from`, `next_index`, and `total_count`. The initial pose is at index 0; each accepted step appends one pose. Pass `?from=<next_index>` to fetch the next page, stopping when `next_index == total_count`. Each response contains at most 500 poses; `from` defaults to 0 and may equal `total_count` for an empty page. Invalid or out-of-range indices return HTTP 400. Reset or reinitialization starts a new trajectory at the initial pose.
 
 The navigation grid clips its final row when a rectangular scene does not divide evenly by the cell width. It applies the same conservative clearance to that row. The separate `Environment` collision grid still requires scene dimensions divisible by its grid size.
 
-`/config`, `/state`, `/path`, `/trajectory`, `/goal`, `/step`, and `/reset` return HTTP 409 until a scene is initialized. After a rejected step, `/step` returns 409 until reset or reinitialization. Sensor IDs in step results match the descriptions returned by `/config`. The server uses port 8080 by default; pass a port as its first argument to use another one.
+`/config`, `/state`, `/path`, `/map`, `/trajectory`, `/goal`, `/scan`, `/velocity`, `/stop`, `/explore`, `/step`, and `/reset` return HTTP 409 until a scene is initialized. After a rejected step, `/step` returns 409 until reset or reinitialization. Sensor IDs in step results match the descriptions returned by `/config`. The server uses port 8080 by default; pass a port as its first argument to use another one.
 
 After navigation reaches `GoalReached` or `Failed`, `/step` returns HTTP 409 without advancing time or trajectory. Submit another `/goal` to start a new route, or use `/reset` to restore the initial scene.
 

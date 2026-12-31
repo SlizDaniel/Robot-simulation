@@ -3,6 +3,7 @@
 #include <robot_simulation/simulation_snapshot.hpp>
 #include <robot_simulation/sensor_description.hpp>
 #include <robot_simulation/distance_sensors_front_setup.hpp>
+#include <robot_simulation/observed_grid.hpp>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -48,4 +49,6 @@ std::string ConfigurationWithSensorsToJson(const SceneConfig& config,
     const std::vector<SensorDescription>& sensors);
 
 std::string SnapshotToJson (const SimulationSnapshot& snapshot);
+
+std::string ObservedGridToJson (const ObservedGrid& observed);
 }//robot_simulation

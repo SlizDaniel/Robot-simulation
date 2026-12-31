@@ -205,4 +205,43 @@ namespace robot_simulation{
 
         return json_data.dump(2);
     }
+
+    std::string ObservedGridToJson (const ObservedGrid& observed){
+        const auto cell_state_to_value = [](CellState state) {
+            switch (state) {
+                case CellState::Unknown:
+                    return -1;
+                case CellState::Free:
+                    return 0;
+                case CellState::Occupied:
+                    return 100;
+            }
+
+            return -1;
+        };
+
+        json json_cells = json::array();
+        for (const CellState state : observed.getCells()) {
+            json_cells.push_back(cell_state_to_value(state));
+        }
+
+        json json_resolution = nullptr;
+        json json_origin = nullptr;
+        if (!observed.isEmpty()) {
+            const Point origin = observed.getAllocatedOrigin();
+            json_resolution = observed.getResolution();
+            json_origin = {{"x", origin.x}, {"y", origin.y}};
+        }
+
+        const json json_data = {
+            {"resolution", json_resolution},
+            {"origin", json_origin},
+            {"width", observed.getColumnCount()},
+            {"height", observed.getRowCount()},
+            {"revision", observed.getRevision()},
+            {"cells", json_cells}
+        };
+
+        return json_data.dump();
+    }
 }//robot_simulation

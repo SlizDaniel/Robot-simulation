@@ -6,6 +6,7 @@
 #include <httplib.h>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -48,11 +49,108 @@ namespace {
         return {{"navigation", navigationToJson(runner)}, {"waypoints", std::move(waypoints)}};
     }
 
+    const char* controlModeName(robot_simulation::ControlMode mode) {
+        switch (mode) {
+            case robot_simulation::ControlMode::Reactive: return "Reactive";
+            case robot_simulation::ControlMode::Manual: return "Manual";
+            case robot_simulation::ControlMode::Navigation: return "Navigation";
+            case robot_simulation::ControlMode::Idle: return "Idle";
+            case robot_simulation::ControlMode::Scanning: return "Scanning";
+        }
+        return "Unknown";
+    }
+
+    const char* scanStatusName(robot_simulation::ScanStatus status) {
+        switch (status) {
+            case robot_simulation::ScanStatus::Idle: return "Idle";
+            case robot_simulation::ScanStatus::Scanning: return "Scanning";
+            case robot_simulation::ScanStatus::Complete: return "Complete";
+            case robot_simulation::ScanStatus::Cancelled: return "Cancelled";
+            case robot_simulation::ScanStatus::Blocked: return "Blocked";
+            case robot_simulation::ScanStatus::Failed: return "Failed";
+        }
+        return "Unknown";
+    }
+
+    const char* explorationStatusName(robot_simulation::ExplorationStatus status) {
+        switch (status) {
+            case robot_simulation::ExplorationStatus::Idle: return "Idle";
+            case robot_simulation::ExplorationStatus::Exploring: return "Exploring";
+            case robot_simulation::ExplorationStatus::Reached: return "Reached";
+            case robot_simulation::ExplorationStatus::GaveUp: return "GaveUp";
+            case robot_simulation::ExplorationStatus::Cancelled: return "Cancelled";
+        }
+        return "Unknown";
+    }
+
     std::string snapshotWithNavigation(const robot_simulation::SimulationRunner& runner) {
         auto snapshot = robot_simulation::json::parse(robot_simulation::SnapshotToJson(
             runner.getSimulationSnapshot()));
         snapshot["navigation"] = navigationToJson(runner);
+        snapshot["control_mode"] = controlModeName(runner.getControlMode());
+        snapshot["scan_status"] = scanStatusName(runner.getScanStatus());
+        snapshot["exploration_status"] = explorationStatusName(runner.getExplorationStatus());
+        snapshot["exploration_scan_count"] = runner.getExplorationScanCount();
         return snapshot.dump();
+    }
+
+    void setError(httplib::Response& res, int status, const std::string& message) {
+        res.status = status;
+        res.set_content(robot_simulation::json{{"error", message}}.dump(), "application/json");
+    }
+
+    std::optional<robot_simulation::json> parseBody(const httplib::Request& req,
+        httplib::Response& res) {
+        try {
+            return robot_simulation::json::parse(req.body);
+        } catch (const robot_simulation::json::exception& error) {
+            setError(res, 400, error.what());
+            return std::nullopt;
+        }
+    }
+
+    std::optional<robot_simulation::Point> parseGoal(const robot_simulation::json& body,
+        httplib::Response& res) {
+        if (!body.is_object() || !body.contains("x") || !body.contains("y") ||
+            !body["x"].is_number() || !body["y"].is_number()) {
+            setError(res, 400, "Goal requires numeric x and y");
+            return std::nullopt;
+        }
+        const robot_simulation::Point goal{body["x"].get<double>(), body["y"].get<double>()};
+        if (!std::isfinite(goal.x) || !std::isfinite(goal.y)) {
+            setError(res, 400, "Goal coordinates must be finite");
+            return std::nullopt;
+        }
+        return goal;
+    }
+
+    template <typename Command>
+    void runCommand(ServerState& state, httplib::Response& res, Command command) {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (!state.runner) {
+            setError(res, 409, "Simulation is not initialized");
+            return;
+        }
+        try {
+            command(*state.runner);
+            res.set_content(snapshotWithNavigation(*state.runner), "application/json");
+        } catch (const std::invalid_argument& error) {
+            setError(res, 422, error.what());
+        } catch (const std::out_of_range& error) {
+            setError(res, 422, error.what());
+        } catch (const std::length_error& error) {
+            setError(res, 422, error.what());
+        } catch (const std::logic_error& error) {
+            setError(res, 409, error.what());
+        }
+    }
+
+    std::string observedMapToJson(const robot_simulation::SimulationRunner& runner) {
+        try {
+            return robot_simulation::ObservedGridToJson(runner.getObservedGrid());
+        } catch (const std::logic_error&) {
+            return robot_simulation::ObservedGridToJson(robot_simulation::ObservedGrid(1.0));
+        }
     }
 }
 
@@ -139,6 +237,16 @@ int main(int argc, char* argv[]) {
             res.set_content(pathToJson(*state.runner).dump(), "application/json");
         });
 
+        server.Get("/api/simulation/map", [&state](const httplib::Request&, httplib::Response& res) {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if (!state.runner) {
+                res.status = 409;
+                res.set_content(R"({"error":"Simulation is not initialized"})", "application/json");
+                return;
+            }
+            res.set_content(observedMapToJson(*state.runner), "application/json");
+        });
+
         server.Get("/api/simulation/trajectory", [&state](const httplib::Request& req, httplib::Response& res) {
             std::lock_guard<std::mutex> lock(state.mutex);
             if (!state.runner) {
@@ -178,28 +286,23 @@ int main(int argc, char* argv[]) {
         });
 
         server.Post("/api/simulation/goal", [&state](const httplib::Request& req, httplib::Response& res) {
-            robot_simulation::json body;
-            try {
-                body = robot_simulation::json::parse(req.body);
-            } catch (const robot_simulation::json::exception& error) {
-                res.status = 400;
-                res.set_content(robot_simulation::json{{"error", error.what()}}.dump(),
-                                "application/json");
+            const auto body = parseBody(req, res);
+            if (!body) {
                 return;
             }
-            if (!body.is_object() || !body.contains("x") || !body.contains("y") ||
-                !body["x"].is_number() || !body["y"].is_number()) {
-                res.status = 400;
-                res.set_content(R"({"error":"Goal requires numeric x and y"})",
-                                "application/json");
+            const auto goal = parseGoal(*body, res);
+            if (!goal) {
                 return;
             }
-            const robot_simulation::Point goal{body["x"].get<double>(), body["y"].get<double>()};
-            if (!std::isfinite(goal.x) || !std::isfinite(goal.y)) {
-                res.status = 400;
-                res.set_content(R"({"error":"Goal coordinates must be finite"})",
-                                "application/json");
-                return;
+            auto map_source = robot_simulation::MapSource::GroundTruth;
+            if (body->contains("map_source")) {
+                const auto& requested = (*body)["map_source"];
+                if (requested == "observed") {
+                    map_source = robot_simulation::MapSource::Observed;
+                } else if (requested != "ground_truth") {
+                    setError(res, 400, "map_source must be ground_truth or observed");
+                    return;
+                }
             }
 
             std::lock_guard<std::mutex> lock(state.mutex);
@@ -211,7 +314,7 @@ int main(int argc, char* argv[]) {
                 return;
             }
             try {
-                state.runner->navigateTo(goal);
+                state.runner->navigateTo(*goal, 20, 0.0, 10000, map_source);
                 res.set_content(pathToJson(*state.runner).dump(), "application/json");
             } catch (const std::invalid_argument& error) {
                 res.status = 422;
@@ -225,7 +328,66 @@ int main(int argc, char* argv[]) {
                 res.status = 422;
                 res.set_content(robot_simulation::json{{"error", error.what()}}.dump(),
                     "application/json");
+            } catch (const std::logic_error& error) {
+                setError(res, 409, error.what());
             }
+        });
+
+        server.Post("/api/simulation/scan", [&state](const httplib::Request&, httplib::Response& res) {
+            runCommand(state, res, [](robot_simulation::SimulationRunner& runner) {
+                runner.startScan();
+            });
+        });
+
+        server.Post("/api/simulation/velocity", [&state](const httplib::Request& req, httplib::Response& res) {
+            const auto body = parseBody(req, res);
+            if (!body) {
+                return;
+            }
+            if (!body->is_object() || !body->contains("linear_velocity") ||
+                !body->contains("angular_velocity") || !(*body)["linear_velocity"].is_number() ||
+                !(*body)["angular_velocity"].is_number()) {
+                setError(res, 400, "Velocity requires numeric linear_velocity and angular_velocity");
+                return;
+            }
+            const robot_simulation::Velocity velocity{(*body)["linear_velocity"].get<double>(),
+                (*body)["angular_velocity"].get<double>()};
+            runCommand(state, res, [&velocity](robot_simulation::SimulationRunner& runner) {
+                runner.setManualVelocity(velocity);
+            });
+        });
+
+        server.Post("/api/simulation/stop", [&state](const httplib::Request&, httplib::Response& res) {
+            runCommand(state, res, [](robot_simulation::SimulationRunner& runner) {
+                runner.stop();
+            });
+        });
+
+        server.Post("/api/simulation/explore", [&state](const httplib::Request& req, httplib::Response& res) {
+            const auto body = parseBody(req, res);
+            if (!body) {
+                return;
+            }
+            const auto goal = parseGoal(*body, res);
+            if (!goal) {
+                return;
+            }
+            const auto has_non_number = [&body](const char* name) {
+                return body->contains(name) && !(*body)[name].is_number();
+            };
+            if (has_non_number("safety_margin") || has_non_number("min_scan_distance") ||
+                (body->contains("max_scans") && !(*body)["max_scans"].is_number_unsigned())) {
+                setError(res, 400, "safety_margin and min_scan_distance must be numbers, "
+                    "max_scans a nonnegative integer");
+                return;
+            }
+            robot_simulation::ExplorationSettings settings;
+            settings.safety_margin = body->value("safety_margin", settings.safety_margin);
+            settings.min_scan_distance = body->value("min_scan_distance", settings.min_scan_distance);
+            settings.max_scans = body->value("max_scans", settings.max_scans);
+            runCommand(state, res, [&goal, &settings](robot_simulation::SimulationRunner& runner) {
+                runner.startExploration(*goal, settings);
+            });
         });
 
         server.Get("/api/simulation/config", [&state](const httplib::Request&, httplib::Response& res) {
