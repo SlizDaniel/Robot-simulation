@@ -10,7 +10,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">◈</span><div><strong>Robot Simulator</strong><small>STUDIO SCENY · v0.6.0</small></div></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">◈</span><div><strong>Robot Simulator</strong><small>STUDIO SCENY · v0.7.0</small></div></div>
     <button id="reconnect" class="button button-quiet" type="button">Połącz / synchronizuj</button><div id="connection" class="connection" role="status"><span class="status-dot"></span>Łączenie z serwerem…</div>
   </header>
 
@@ -70,40 +70,87 @@
         <div><button id="zoom-out" class="button button-quiet" aria-label="Oddal">−</button>
         <button id="fit-scene" class="button button-quiet">Dopasuj</button>
         <button id="zoom-in" class="button button-quiet" aria-label="Przybliż">+</button></div>
+        <label><input id="show-map" type="checkbox" checked> Mapa robota</label>
+        <label><input id="show-obstacles" type="checkbox" checked> Prawdziwe przeszkody</label>
         <label><input id="show-grid" type="checkbox" checked> Siatka</label>
         <label><input id="show-sensors" type="checkbox" checked> Czujniki</label>
         <label><input id="show-trail" type="checkbox" checked> Ślad</label>
         <label><input id="smooth-motion" type="checkbox" checked> Płynny ruch</label>
       </div>
-      <div class="canvas-shell"><canvas id="scene-canvas" aria-label="Widok środowiska, robota, przeszkód i czujników"></canvas>
-        <div class="canvas-help">Przeciągnij obiekt · kółko: zoom · przeciągnij puste tło: przesuń widok</div>
+      <div class="canvas-shell"><canvas id="scene-canvas" aria-label="Widok środowiska, robota, przeszkód, czujników i mapy"></canvas>
+        <div class="canvas-help">Kliknij puste pole: ustaw cel · przeciągnij obiekt lub tło · kółko: zoom</div>
       </div>
-      <div class="legend" aria-label="Legenda planszy"><span><i class="swatch robot-swatch"></i> Robot</span><span><i class="swatch obstacle-swatch"></i> Przeszkoda</span><span><i class="swatch sensor-swatch"></i> Czujnik</span><span><i class="swatch route-swatch"></i> Planowana trasa</span><span><i class="swatch trail-swatch"></i> Trajektoria</span></div>
+      <div class="legend" aria-label="Legenda planszy"><span><i class="swatch robot-swatch"></i> Robot</span><span><i class="swatch obstacle-swatch"></i> Przeszkoda</span><span><i class="swatch sensor-swatch"></i> Czujnik</span><span><i class="swatch route-swatch"></i> Planowana trasa</span><span><i class="swatch trail-swatch"></i> Trajektoria</span><span><i class="swatch goal-swatch"></i> Cel</span><span class="legend-map"><span><i class="swatch unknown-swatch"></i> Mapa: nieznane</span><span><i class="swatch free-swatch"></i> wolne</span><span><i class="swatch occupied-swatch"></i> zajęte</span></span></div>
+    </section>
 
-      <div class="panel controls"><div class="controls-title"><div><p class="eyebrow">03 / STEROWANIE</p><h2>Symulacja</h2></div><span id="run-state" class="run-state">Nie zainicjowano</span></div>
+    <div class="side">
+      <section class="panel controls" aria-labelledby="controls-heading">
+        <div class="controls-title"><div><p class="eyebrow">03 / STEROWANIE</p><h2 id="controls-heading">Robot</h2></div><span id="run-state" class="run-state">Nie zainicjowano</span></div>
         <div class="control-buttons">
           <button id="start" class="button button-dark" type="button">▶ Start</button>
           <button id="pause" class="button button-quiet" type="button">Ⅱ Pause</button>
           <button id="step" class="button button-quiet" type="button">↦ Step</button>
           <button id="reset" class="button button-quiet" type="button">↺ Reset</button>
         </div>
-        <form id="goal-form" class="goal-form">
-          <div class="goal-fields"><label>Cel X <input id="goal-x" type="number" step="any" placeholder="0.0" required></label><label>Cel Y <input id="goal-y" type="number" step="any" placeholder="0.0" required></label></div>
-          <button id="navigate" class="button button-quiet" type="submit">Wyznacz trasę</button>
-        </form>
-        <label class="tempo">Tempo odtwarzania <select id="pace"><option value="700">Spokojne · 0,7 s</option><option value="350" selected>Normalne · 0,35 s</option><option value="100">Szybkie · 0,1 s</option></select></label>
+        <button id="stop" class="button button-stop full" type="button">■ Stop robota <small>Esc</small></button>
+        <label class="tempo">Tempo <select id="pace"><option value="700">Spokojne · 0,7 s</option><option value="350">Normalne · 0,35 s</option><option value="100" selected>Szybkie · 0,1 s</option><option value="10">Maksymalne</option></select></label>
         <p id="message" class="message" role="status" aria-live="polite">Połącz z serwerem i zainicjuj scenę.</p>
-      </div>
-    </section>
+
+        <div class="tabs" role="tablist" aria-label="Zadanie robota">
+          <button id="tab-goal" class="tab" type="button" role="tab" aria-selected="true" aria-controls="panel-goal" data-tab="goal">Do celu</button>
+          <button id="tab-scan" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-scan" data-tab="scan">Skan</button>
+          <button id="tab-manual" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-manual" data-tab="manual">Ręcznie</button>
+        </div>
+        <p id="activity-hint" class="activity-hint" hidden></p>
+
+        <div id="panel-goal" class="tab-panel" role="tabpanel" aria-labelledby="tab-goal">
+          <form id="goal-form" class="goal-form">
+            <p class="panel-help">Kliknij na planszy albo wpisz współrzędne celu.</p>
+            <div class="goal-fields"><label>Cel X <input id="goal-x" type="number" step="any" placeholder="0.0" required></label><label>Cel Y <input id="goal-y" type="number" step="any" placeholder="0.0" required></label></div>
+            <label class="stacked">Planuj trasę na <select id="map-source"><option value="ground_truth">prawdziwych przeszkodach</option><option value="observed">mapie robota (po skanie)</option></select></label>
+            <button id="navigate" class="button button-quiet" type="submit">Wyznacz trasę</button>
+          </form>
+          <div class="explore-box">
+            <p class="panel-help">Cel w nieznanym terenie? Robot sam skanuje, podjeżdża i szuka drogi.</p>
+            <button id="explore" class="button button-accent full" type="button">Eksploruj do celu</button>
+            <details class="settings"><summary>Ustawienia eksploracji</summary>
+              <label class="stacked">Margines bezpieczeństwa <input id="safety-margin" type="number" min="0" step="any" value="0"></label>
+              <label class="stacked">Min. odstęp między skanami <input id="min-scan-distance" type="number" min="0.1" step="any" value="1"></label>
+              <label class="stacked">Maks. liczba skanów <input id="max-scans" type="number" min="1" step="1" value="30"></label>
+            </details>
+          </div>
+        </div>
+
+        <div id="panel-scan" class="tab-panel" role="tabpanel" aria-labelledby="tab-scan" hidden>
+          <p class="panel-help">Robot obraca się o 360° i rysuje na mapie to, co widzi przedni czujnik.</p>
+          <button id="scan" class="button button-accent full" type="button">Skanuj otoczenie</button>
+        </div>
+
+        <div id="panel-manual" class="tab-panel" role="tabpanel" aria-labelledby="tab-manual" hidden>
+          <p class="panel-help">Przytrzymaj przycisk albo klawisze strzałek / WASD. Puszczenie zatrzymuje robota.</p>
+          <div class="pad">
+            <button class="button button-quiet pad-up" type="button" data-drive="up" aria-label="Jedź do przodu">▲</button>
+            <button class="button button-quiet pad-left" type="button" data-drive="left" aria-label="Obróć w lewo">↺</button>
+            <button class="button button-quiet pad-down" type="button" data-drive="down" aria-label="Jedź do tyłu">▼</button>
+            <button class="button button-quiet pad-right" type="button" data-drive="right" aria-label="Obróć w prawo">↻</button>
+          </div>
+          <div class="fields two">
+            <label>Prędkość <input id="manual-linear" type="number" min="0" max="5" step="0.1" value="1"></label>
+            <label>Obrót · rad <input id="manual-angular" type="number" min="0" max="6.28" step="0.1" value="1"></label>
+          </div>
+        </div>
+      </section>
 
     <aside class="panel telemetry" aria-labelledby="telemetry-heading"><div class="panel-heading"><div><p class="eyebrow">04 / TELEMETRIA</p><h2 id="telemetry-heading">Stan na żywo</h2></div></div>
       <p id="telemetry-context" class="hint">Dane aktywnej sesji</p><div class="metric-grid"><div class="metric"><span>Krok</span><strong id="metric-step">—</strong></div><div class="metric"><span>Czas</span><strong id="metric-time">—</strong><small>jedn. czasu</small></div></div>
       <div class="readout"><h3>Robot</h3><dl><div><dt>Pozycja</dt><dd id="metric-position">—</dd></div><div><dt>Kierunek</dt><dd id="metric-heading">—</dd></div><div><dt>Prędkość liniowa</dt><dd id="metric-linear">—</dd></div><div><dt>Prędkość kątowa</dt><dd id="metric-angular">—</dd></div></dl></div>
+      <div class="readout"><h3>Zadanie</h3><dl><div><dt>Tryb</dt><dd id="metric-mode">—</dd></div><div><dt>Skan</dt><dd id="metric-scan">—</dd></div><div><dt>Eksploracja</dt><dd id="metric-exploration">—</dd></div><div><dt>Mapa robota</dt><dd id="metric-map">brak</dd></div></dl></div>
       <div class="readout"><h3>Nawigacja</h3><dl><div><dt>Status</dt><dd id="navigation-status">Brak celu</dd></div><div><dt>Cel</dt><dd id="navigation-goal">—</dd></div><div><dt>Aktywny punkt</dt><dd id="navigation-progress">—</dd></div></dl></div>
       <div class="readout"><div class="readout-title"><h3>Czujniki</h3><small>zbiorczy pomiar</small></div><div id="sensor-list" class="sensor-list"><p class="muted">Dane pojawią się po inicjalizacji.</p></div></div>
       <div class="readout"><h3>Ostatni krok</h3><p id="stop-reason" class="event-text">Brak pomiaru.</p></div>
       <p class="telemetry-note">Wycinki pokazują pełne pole widzenia i zasięg. Odległość jest najbliższym echem w całym wycinku; API nie podaje punktu trafienia. Ślad pokazuje do 5000 ostatnich pozycji zapisanych przez serwer.</p>
     </aside>
+    </div>
   </main>
 </body>
 </html>

@@ -31,7 +31,7 @@ Browser demo: start the server **from the repository root**, then open <http://1
 ./build/robot_simulator_server
 ```
 
-The browser UI lets you edit or import a scene, initialize it, submit a navigation goal, step or start the simulation, and inspect the planned route, sensor readings, and recorded trajectory. The server holds one session in memory; restarting it clears that session. The UI can export a scene to JSON for later import. See [frontend/README.md](frontend/README.md) for UI details.
+The browser UI lets you edit or import a scene, initialize it, and then send the robot to a goal, explore toward an unseen one, scan, or drive it manually. It shows the map the robot has built, the planned route, sensor readings, and recorded trajectory, and can hide the true obstacles. The server holds one session in memory; restarting it clears that session. The UI can export a scene to JSON for later import. See [frontend/README.md](frontend/README.md) for UI details.
 
 ### Navigation demonstration
 
